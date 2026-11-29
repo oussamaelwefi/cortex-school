@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai.llm import LLMNotConfiguredError
 from core.db import utcnow
+from modules.agent_activity.recording import measure_agent_run
 from modules.members.services import load_member_summaries
 from modules.reminders.agent import InvalidReminderDraft, PolicyNotFound, draft_reminder
 from modules.reminders.models import ReminderDelivery, ReminderProposal
@@ -112,9 +113,18 @@ async def prepare_reminder(
         }
 
     sources = []
-    if message is None:
+    generated_by_ai = message is None
+    if generated_by_ai:
         try:
-            message, sources = await draft_reminder(session, organization_id, context)
+            async with measure_agent_run(organization_id, "reminder_draft") as activity:
+                try:
+                    message, sources = await draft_reminder(session, organization_id, context, activity=activity)
+                except PolicyNotFound:
+                    activity.error_code = "no_matching_policy"
+                    raise
+                except InvalidReminderDraft:
+                    activity.error_code = "invalid_response"
+                    raise
         except PolicyNotFound as exc:
             raise HTTPException(422, "No relevant school policy was found. Add a policy for this notice and try again.") from exc
         except LLMNotConfiguredError as exc:
@@ -140,6 +150,7 @@ async def prepare_reminder(
         proposal = ReminderProposal(
             organization_id=organization_id,
             update_id=update_id,
+            generated_by_ai=generated_by_ai,
             draft_message=message,
             sources=[source.model_dump(mode="json") for source in sources],
         )

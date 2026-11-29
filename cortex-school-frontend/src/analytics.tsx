@@ -25,11 +25,38 @@ type Totals = {
 };
 type Bucket = { start: string; end: string; totals: Totals };
 type Classroom = { id: string; name: string; academic_year: string; attendance: Attendance };
+type AgentRunSummary = {
+  agent: "school_chat" | "reminder_draft";
+  runs: number;
+  succeeded: number;
+  failed: number;
+  timed_out: number;
+  median_ms: number;
+  p95_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  token_reporting_runs: number;
+  cost_usd: string | null;
+  cost_reporting_runs: number;
+};
+type AgentActivityReport = {
+  agents: AgentRunSummary[];
+  reminders: {
+    generated: number;
+    awaiting_approval: number;
+    approved: number;
+    processed: number;
+    sent: number;
+    skipped: number;
+    failed: number;
+  };
+};
 type Report = {
   current: Bucket;
   previous: Bucket;
   trend: Bucket[];
   classrooms: Classroom[];
+  agent_activity?: AgentActivityReport;
   snapshot: {
     enrolled_students: number;
     pending_registrations: number;
@@ -277,6 +304,76 @@ function RegistrationBreakdown({ registrations }: { registrations: Registrations
   );
 }
 
+function AgentActivity({ report }: { report: AgentActivityReport }) {
+  const titleId = useId();
+  const agentNames = {
+    school_chat: "School assistant",
+    reminder_draft: "Reminder assistant",
+  };
+  const duration = (ms: number) => new Intl.NumberFormat(getLocale(), {
+    style: "unit", unit: ms < 1000 ? "millisecond" : "second", maximumFractionDigits: 2,
+  }).format(ms < 1000 ? ms : ms / 1000);
+  const cost = (usd: string) => new Intl.NumberFormat(getLocale(), {
+    style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
+  }).format(Number(usd));
+  const coverage = (reported: number, runs: number) => (
+    <small>{count(reported)}/{count(runs)} {t("runs")}</small>
+  );
+  const reminders = report.reminders;
+  const outcomes = [
+    ["Drafts saved", reminders.generated],
+    ["Awaiting approval", reminders.awaiting_approval],
+    ["Approved", reminders.approved],
+    ["Processed", reminders.processed],
+    ["Sent", reminders.sent],
+    ["Skipped", reminders.skipped],
+    ["Delivery failures", reminders.failed],
+  ] as const;
+
+  return (
+    <section className="analytics-panel analytics-agents" aria-labelledby={titleId}>
+      <div className="analytics-panel-heading"><h2 id={titleId}>{t("AI Activity")}</h2></div>
+      {report.agents.length > 0 ? (
+        <div className="table-wrap">
+          <table aria-label={t("Agent run summary")}>
+            <thead><tr>
+              {["Agent", "Runs", "Succeeded", "Failed", "Timed out", "Median duration", "95th percentile", "Reported tokens", "Reported cost"].map((heading) => (
+                <th key={heading} scope="col">{t(heading)}</th>
+              ))}
+            </tr></thead>
+            <tbody>
+              {report.agents.map((agent) => (
+                <tr key={agent.agent}>
+                  <th scope="row">{t(agentNames[agent.agent])}</th>
+                  <td>{count(agent.runs)}</td><td>{count(agent.succeeded)}</td>
+                  <td>{count(agent.failed)}</td><td>{count(agent.timed_out)}</td>
+                  <td>{duration(agent.median_ms)}</td><td>{duration(agent.p95_ms)}</td>
+                  <td>{agent.input_tokens === null || agent.output_tokens === null ? "—" : (
+                    <>{count(agent.input_tokens + agent.output_tokens)}{coverage(agent.token_reporting_runs, agent.runs)}</>
+                  )}</td>
+                  <td>{agent.cost_usd === null ? "—" : <>{cost(agent.cost_usd)}{coverage(agent.cost_reporting_runs, agent.runs)}</>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="analytics-note">{t("No AI runs recorded in this period.")}</p>}
+      {(report.agents.length > 0 || reminders.generated > 0) && (
+        <div className="analytics-agent-reminders">
+          <h3>{t("AI reminder outcomes")}</h3>
+          <p className="analytics-note">{t("Current outcomes for AI drafts saved in this period. Delivery counts are per recipient.")}</p>
+          <dl>{outcomes.map(([label, value]) => (
+            <div key={label}><dt>{t(label)}</dt><dd>{count(value)}</dd></div>
+          ))}</dl>
+          {reminders.awaiting_approval > 0 && (
+            <Link className="analytics-section-link" to="/review">{t("Review queue")} <ArrowRight size={15} /></Link>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SchoolAnalyticsPage() {
   const [days, setDays] = useState<(typeof ranges)[number][0]>(30);
   const [revision, setRevision] = useState(0);
@@ -315,6 +412,7 @@ export function SchoolAnalyticsPage() {
             <RegistrationBreakdown registrations={report.current.totals.registrations} />
           </div>
           <p className="analytics-note">{t("Acknowledgement rates count responses received so far for updates published in each period.")}</p>
+          {report.agent_activity && <AgentActivity report={report.agent_activity} />}
         </>
       )}
     </div>

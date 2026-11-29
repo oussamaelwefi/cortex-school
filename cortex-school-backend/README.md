@@ -195,6 +195,22 @@ The imported deadline must follow the publication date and already be past. The
 normal application continues to reject past deadlines when creating new updates.
 Repeating this import preserves any subsequent family reads and acknowledgements.
 
+## AI activity metrics
+
+School administrators can review **AI Activity** in **School analytics** for
+their own school. Platform operators can open **AI Activity** in SQLAdmin at
+`/admin/ai-activity` to review cross-school totals and recent runs, or filter by
+organization ID. The operator view is read-only and requires the existing WorkOS
+platform operator session.
+
+The Assistant and reminder assistant record outcome, duration, provider, model,
+and usage when available. Run records contain no prompts, replies, or school
+records. Reminder outcomes count saved AI proposals and recipient deliveries
+separately. Reports start with new runs and proposals created after deployment.
+
+On Railway, apply migration `9f18a30d62be` through the backend Pre-Deploy Command
+`python -m alembic upgrade head`, then deploy the updated frontend with the API.
+
 ## School-data chat
 
 `POST /api/ai/chat/` accepts `message`, an optional authenticated workspace `role`

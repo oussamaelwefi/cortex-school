@@ -147,6 +147,24 @@
   white-space: nowrap;
 }
 .analytics-note { margin: 12px 0 0; font-size: 11px; color: var(--analytics-secondary); }
+.analytics-agents { margin-top: 18px; }
+.analytics-agents .table-wrap { margin-inline: -19px; }
+.analytics-agents th, .analytics-agents td { white-space: nowrap; }
+.analytics-agents tbody th { background: none; color: var(--analytics-ink); font-weight: 650; }
+.analytics-agents td { font-variant-numeric: tabular-nums; }
+.analytics-agents td small { display: block; color: var(--analytics-secondary); }
+.analytics-agent-reminders { margin-top: 17px; }
+.analytics-agent-reminders h3 { color: var(--analytics-ink); font-size: 13px; margin: 0; }
+.analytics-agent-reminders .analytics-note { margin-top: 5px; }
+.analytics-agent-reminders dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+  gap: 8px;
+  margin: 10px 0 0;
+}
+.analytics-agent-reminders dl > div { border-radius: 8px; background: #f0f5ef; padding: 8px 10px; }
+.analytics-agent-reminders dt { color: var(--analytics-secondary); font-size: 11px; }
+.analytics-agent-reminders dd { color: var(--analytics-ink); font-size: 17px; font-weight: 700; margin: 3px 0 0; }
 .analytics-snapshot ul { list-style: none; margin: 0; padding: 0; }
 .analytics-snapshot li { border-top: 1px solid #edf0ec; }
 .analytics-snapshot li a, .analytics-enrolled {
@@ -192,7 +210,7 @@
 }
 @media (max-width: 540px) {
   .analytics-panel { padding: 13px; }
-  .analytics-classrooms .table-wrap { margin-inline: -13px; }
+  .analytics-classrooms .table-wrap, .analytics-agents .table-wrap { margin-inline: -13px; }
   .analytics-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .analytics-metric { padding: 10px 11px; }
   .analytics-metric > strong { font-size: 24px; }

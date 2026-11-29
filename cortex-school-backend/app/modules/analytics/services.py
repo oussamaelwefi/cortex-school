@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import utcnow
 from modules.academic_years.models import AcademicYear, AcademicYearStatus
+from modules.agent_activity.reporting import summarize_activity
 from modules.analytics.schemas import (
     AnalyticsBucket,
     AnalyticsSnapshot,
@@ -214,4 +215,8 @@ async def build_school_analytics(
         trend=trend,
         classrooms=list(classrooms.values()),
         snapshot=await _current_snapshot(session, organization_id, today, as_of),
+        agent_activity=await summarize_activity(
+            session, datetime.combine(current.start, time.min, tzinfo=timezone), as_of,
+            organization_id=organization_id,
+        ),
     )

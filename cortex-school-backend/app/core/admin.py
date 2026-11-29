@@ -18,6 +18,7 @@ from modules.academic_years.models import (
     CalendarEntry,
 )
 from modules.academic_years.services import require_academic_year_publishable
+from modules.agent_activity.admin import AgentActivityAdmin
 from modules.classrooms.models import (
     ClassEnrollment,
     Classroom,
@@ -368,6 +369,7 @@ def setup_admin(app) -> None:
         templates_dir=str(settings.ROOT_PATH / "templates"),
     )
     admin.add_base_view(SchoolRequestsAdmin)
+    admin.add_base_view(AgentActivityAdmin)
     admin.add_view(InvitationAdmin)
     admin.add_view(CountryAdmin)
     admin.add_view(SchoolAdmin)

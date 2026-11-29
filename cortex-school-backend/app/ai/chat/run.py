@@ -63,9 +63,15 @@ async def school_reply(
     evidence: ChatEvidence | None = None,
     membership_verified=False,
 ):
+    from modules.agent_activity.recording import measure_agent_run
     from modules.ai.chat_data import SchoolDataAccess
 
     access = SchoolDataAccess(session, current_user, role, membership_verified=membership_verified)
+    async with measure_agent_run(access.organization_id, "school_chat", enabled=session is not None) as activity:
+        return await _run_school_reply(access, message, language, request_id, model, evidence, activity)
+
+
+async def _run_school_reply(access, message, language, request_id, model, evidence, activity):
     model = (model if model is not None else get_chat_model()).bind_tools(
         [QuerySchoolData, SearchSchoolPolicies, ChatAnswer],
         tool_choice="required",
@@ -91,6 +97,7 @@ async def school_reply(
                 if access.ready:
                     await access.ensure_access()
                 response = await model.ainvoke(messages)
+                activity.observe(response)
                 if access.ready:
                     await access.ensure_access()
                 if len(response.tool_calls) != 1:
@@ -102,6 +109,8 @@ async def school_reply(
                 try:
                     if call["name"] == ChatAnswer.__name__:
                         answer = ChatAnswer.model_validate(call["args"])
+                        if not answer.reply.replace("\x00", "").strip():
+                            raise LLMProviderError("The assistant returned an empty response. Please try again.")
                         identifiers = list(dict.fromkeys(answer.source_ids))
                         inline = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer.reply))
                         if (

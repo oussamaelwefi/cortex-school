@@ -1,0 +1,85 @@
+{% extends "sqladmin/layout.html" %}
+{% block content %}
+<div class="col-12">
+  <div class="card mb-3">
+    <div class="card-header">
+      <form class="d-flex gap-2 flex-wrap w-100" method="GET">
+        <label class="form-label mb-0">Reporting period (UTC)
+          <select name="days" class="form-select">
+            {% for value in periods %}<option value="{{ value }}" {% if value == days %}selected{% endif %}>Last {{ value }} days</option>{% endfor %}
+          </select>
+        </label>
+        <label class="form-label mb-0 flex-grow-1">Organization ID
+          <input class="form-control" name="organization_id" value="{{ organization_id }}" maxlength="255" placeholder="All schools">
+        </label>
+        <label class="form-label mb-0">Recent run status
+          <select name="status" class="form-select">
+            <option value="">All statuses</option>
+            {% for value, label in status_labels.items() %}<option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <button class="btn btn-primary align-self-end" type="submit">Apply filters / Refresh</button>
+      </form>
+    </div>
+    <div class="card-body pb-2">
+      <h2 class="card-title">Run summary</h2>
+      <p class="text-secondary mb-0">Usage totals include runs reporting tokens or cost. Duration includes all recorded outcomes.</p>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-vcenter card-table" aria-label="Agent run summary">
+        <thead><tr><th>Agent</th><th>Runs</th><th>Succeeded</th><th>Failed</th><th>Timed out</th><th>Median</th><th>P95</th><th>Tokens</th><th>Cost (USD)</th></tr></thead>
+        <tbody>
+          {% for item in report.agents %}
+          <tr>
+            <th scope="row">{{ agent_labels[item.agent] }}</th><td>{{ item.runs }}</td><td>{{ item.succeeded }}</td><td>{{ item.failed }}</td><td>{{ item.timed_out }}</td>
+            <td>{{ item.median_ms }} ms</td><td>{{ item.p95_ms }} ms</td>
+            <td>{% if item.token_reporting_runs %}{{ item.input_tokens + item.output_tokens }} <small class="text-secondary">({{ item.token_reporting_runs }}/{{ item.runs }} runs)</small>{% else %}—{% endif %}</td>
+            <td>{% if item.cost_reporting_runs %}{{ item.cost_usd }} <small class="text-secondary">({{ item.cost_reporting_runs }}/{{ item.runs }} runs)</small>{% else %}—{% endif %}</td>
+          </tr>
+          {% else %}<tr><td colspan="9" class="text-center text-secondary">No AI runs recorded in this period.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body pb-2">
+      <h2 class="card-title">AI reminder outcomes</h2>
+      <p class="text-secondary mb-0">Current outcomes for AI drafts saved in this period. Delivery counts are per recipient.</p>
+    </div>
+    {% set reminders = report.reminders %}
+    <div class="table-responsive">
+      <table class="table table-vcenter card-table" aria-label="AI reminder outcomes">
+        <thead><tr><th>Drafts saved</th><th>Awaiting approval</th><th>Approved</th><th>Processed</th><th>Sent</th><th>Skipped</th><th>Delivery failures</th></tr></thead>
+        <tbody><tr><td>{{ reminders.generated }}</td><td>{{ reminders.awaiting_approval }}</td><td>{{ reminders.approved }}</td><td>{{ reminders.processed }}</td><td>{{ reminders.sent }}</td><td>{{ reminders.skipped }}</td><td>{{ reminders.failed }}</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2 class="card-title">Recent runs</h2></div>
+    <div class="table-responsive">
+      <table class="table table-vcenter card-table" aria-label="Recent AI runs">
+        <thead><tr><th>Time (UTC)</th><th>Organization</th><th>Agent / Run ID</th><th>Provider / Model</th><th>Outcome</th><th>Duration</th><th>Tokens in / out</th><th>Cost (USD)</th></tr></thead>
+        <tbody>
+          {% for run in runs %}
+          <tr>
+            <td>{{ run.started_at.astimezone(utc).strftime('%d %b %Y %H:%M:%S') }}</td><td>{{ run.organization_id }}</td>
+            <td>{{ agent_labels[run.agent] }}<div class="small text-secondary">{{ run.id }}</div></td>
+            <td>{{ run.provider }}<div class="small text-secondary">{{ run.model or '—' }}</div></td>
+            <td>{{ status_labels[run.status] }}{% if run.error_code %}<div class="small text-secondary">{{ run.error_code|replace('_', ' ')|capitalize }}</div>{% endif %}</td>
+            <td>{{ run.duration_ms }} ms</td>
+            <td>{{ run.input_tokens if run.input_tokens is not none else '—' }} / {{ run.output_tokens if run.output_tokens is not none else '—' }}</td>
+            <td>{{ run.cost_usd if run.cost_usd is not none else '—' }}</td>
+          </tr>
+          {% else %}<tr><td colspan="8" class="text-center text-secondary">No runs match these filters.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if previous is not none or next is not none %}<div class="card-footer d-flex justify-content-between">
+      {% if previous is not none %}<a class="btn" href="{{ request.url.include_query_params(offset=previous) }}">Previous</a>{% else %}<span></span>{% endif %}
+      {% if next is not none %}<a class="btn" href="{{ request.url.include_query_params(offset=next) }}">Next</a>{% endif %}
+    </div>{% endif %}
+  </div>
+</div>
+{% endblock %}

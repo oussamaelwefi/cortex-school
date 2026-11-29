@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Index, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Index, LargeBinary, String, Text, UniqueConstraint, false, text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +37,7 @@ class ReminderProposal(Base, TimestampMixin):
         UniqueConstraint("update_id", name="uq_reminderproposal_update"),
         CheckConstraint("status IN ('draft', 'queued', 'completed')", name="ck_reminderproposal_status"),
         Index("ix_reminderproposal_queue", "status", "approved_at"),
+        Index("ix_reminderproposal_ai_school_created", "organization_id", "created_at", postgresql_where=text("generated_by_ai")),
     )
 
     id: Mapped[uuid_pk]
@@ -45,6 +46,7 @@ class ReminderProposal(Base, TimestampMixin):
         ForeignKey(f"{SCHEMA_NAME}.studentupdate.id", ondelete="CASCADE")
     )
     status: Mapped[str] = mapped_column(String(16), default="draft")
+    generated_by_ai: Mapped[bool] = mapped_column(default=False, server_default=false())
     draft_message: Mapped[str] = mapped_column(Text)
     sources: Mapped[list[dict]] = mapped_column(JSONB)
     approved_message: Mapped[str | None] = mapped_column(Text)

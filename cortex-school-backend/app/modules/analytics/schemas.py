@@ -3,6 +3,8 @@ from datetime import date
 
 from pydantic import BaseModel, Field
 
+from modules.agent_activity.schemas import AgentActivityReport
+
 
 class DateRange(BaseModel):
     start: date
@@ -60,3 +62,4 @@ class SchoolAnalyticsResponse(BaseModel):
     trend: list[AnalyticsBucket]
     classrooms: list[ClassroomAttendance]
     snapshot: AnalyticsSnapshot
+    agent_activity: AgentActivityReport

@@ -8,6 +8,7 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai.llm import get_chat_model
+from modules.agent_activity.recording import AgentMeasurement
 from modules.reminders.policy import search_policy
 from modules.reminders.schemas import PolicySource, ReminderDraft
 
@@ -21,7 +22,7 @@ class InvalidReminderDraft(ValueError):
 
 
 async def draft_reminder(
-    session: AsyncSession, organization_id: str, notice: dict
+    session: AsyncSession, organization_id: str, notice: dict, *, activity: AgentMeasurement | None = None,
 ) -> tuple[str, list[PolicySource]]:
     @tool
     async def get_acknowledgement_detail() -> dict:
@@ -63,6 +64,8 @@ async def draft_reminder(
     async with asyncio.timeout(50):
         for _ in range(6):
             reply = await model.ainvoke(messages)
+            if activity is not None:
+                activity.observe(reply)
             if len(reply.tool_calls) != 1:
                 break
             call = reply.tool_calls[0]

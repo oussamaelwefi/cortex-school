@@ -219,6 +219,9 @@ async def test_review_and_execute(monkeypatch, draft_method):
 
             assert response.status_code == 200, response.text
             proposal = response.json()["proposal"]
+            awaiting = (await client.get("/api/analytics/", headers=admin)).json()["agent_activity"]["reminders"]
+            assert awaiting["awaiting_approval"] == int(use_policy)
+            assert awaiting["sent"] == 0
             assert {row["guardian_id"] for row in proposal["recipients"]} == {late, pending}
             if use_policy:
                 assert proposal["sources"][0]["id"] == model.citation
@@ -251,6 +254,17 @@ async def test_review_and_execute(monkeypatch, draft_method):
             results = (await client.get(review_path, headers=admin)).json()["proposal"]
             assert results["status"] == "completed"
             assert {row["guardian_id"]: row["status"] for row in results["recipients"]} == {late: "skipped", pending: "sent"}
+            activity = (await client.get("/api/analytics/", headers=admin)).json()["agent_activity"]
+            expected = int(use_policy)
+            assert activity["reminders"] == {
+                "generated": expected, "awaiting_approval": 0, "approved": expected,
+                "processed": expected, "sent": expected, "skipped": expected, "failed": 0,
+            }
+            if use_policy:
+                run, = activity["agents"]
+                assert (run["agent"], run["runs"], run["succeeded"], run["failed"]) == ("reminder_draft", 3, 1, 2)
+            else:
+                assert activity["agents"] == []
             notifications = (await client.get(notification_path, headers=headers(pending))).json()
             assert len(notifications) == 1
             assert notifications[0]["notification_type"] == "acknowledgement_reminder"
