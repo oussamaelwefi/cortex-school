@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 
 from sqlalchemy import distinct, func, or_, select
@@ -62,11 +63,13 @@ async def summarize_activity(
 
 async def recent_runs(
     session: AsyncSession, start: datetime, end: datetime, *, organization_id: str | None,
-    status: str, offset: int, limit: int,
+    status: str, offset: int, limit: int, workflow_id: uuid.UUID | None = None,
 ) -> list[AgentRun]:
     statement = select(AgentRun).where(*_run_window(start, end, organization_id))
     if status:
         statement = statement.where(AgentRun.status == status)
+    if workflow_id is not None:
+        statement = statement.where(AgentRun.workflow_id == workflow_id)
     return list((await session.scalars(statement.order_by(
         AgentRun.started_at.desc(), AgentRun.id.desc(),
     ).offset(offset).limit(limit))).all())

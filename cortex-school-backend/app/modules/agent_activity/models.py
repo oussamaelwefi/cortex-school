@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -7,19 +8,24 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from core.db import SCHEMA_NAME, Base, uuid_pk
 
-AgentName = Literal["school_chat", "reminder_draft"]
+AgentName = Literal["school_chat", "policy_research", "reminder_draft"]
 RunStatus = Literal["succeeded", "failed", "timed_out"]
 
-AGENT_LABELS = {"school_chat": "School assistant", "reminder_draft": "Reminder assistant"}
+AGENT_LABELS = {
+    "school_chat": "School assistant",
+    "policy_research": "Policy Research Agent",
+    "reminder_draft": "Reminder Draft Agent",
+}
 RUN_STATUSES = ("succeeded", "failed", "timed_out")
 
 
 class AgentRun(Base):
     __table_args__ = (
-        CheckConstraint("agent IN ('school_chat', 'reminder_draft')", name="ck_agentrun_agent"),
+        CheckConstraint("agent IN ('school_chat', 'policy_research', 'reminder_draft')", name="ck_agentrun_agent"),
         CheckConstraint("status IN ('succeeded', 'failed', 'timed_out')", name="ck_agentrun_status"),
         Index("ix_agentrun_school_started", "organization_id", "started_at"),
         Index("ix_agentrun_started", "started_at", "id"),
+        Index("ix_agentrun_workflow_started", "workflow_id", "started_at"),
     )
 
     id: Mapped[uuid_pk]
@@ -27,6 +33,7 @@ class AgentRun(Base):
         ForeignKey(f"{SCHEMA_NAME}.school.organization_id", ondelete="CASCADE"),
     )
     agent: Mapped[str] = mapped_column(String(32))
+    workflow_id: Mapped[uuid.UUID | None]
     provider: Mapped[str] = mapped_column(String(32))
     model: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(16))

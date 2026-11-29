@@ -1,6 +1,6 @@
 fastapi[standard]==0.116.0
 uvicorn[standard]==0.38.0
-orjson==3.11.3
+orjson==3.11.5
 alembic[tz]==1.15.1
 alembic-postgresql-enum==1.7.0
 psycopg==3.2.5
@@ -15,6 +15,7 @@ pytest-asyncio==1.1.0
 langchain-core==1.6.1
 langchain-openai==1.0.0
 langchain-openrouter==0.2.8
+langgraph==1.2.24
 openai==2.6.0
 redis==5.2.1
 workos==10.0.0

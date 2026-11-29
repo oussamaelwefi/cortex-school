@@ -1,8 +1,8 @@
 # Review and Execute
 
-The administrator opens an overdue notice from **Needs Review** and chooses **Use standard reminder** for an editable template. **Draft from school policy** asks the agent to read the notice, search policy passages, and draft a message with citations. Both options show the editable message and recipient list before approval. Approval records the message and queues delivery. The worker rechecks acknowledgements and creates notifications for the guardians who are still eligible.
+The administrator opens an overdue notice from **Needs Review** and chooses **Use standard reminder** for an editable template. **Draft from school policy** starts a LangGraph workflow. The Policy Research Agent searches school policy passages and selects verified citations. The Reminder Draft Agent receives those passages and writes an editable message. Both options show the draft and recipient list before approval. Approval records the message and queues delivery. The worker rechecks acknowledgements and creates notifications for the guardians who are still eligible.
 
-This version sends one in-app reminder per guardian per notice. PostgreSQL full-text search ranks passages within the authenticated school. Citation IDs come from the retrieved passages and are checked before saving a draft. A draft and its approval are stored separately from each recipient's delivery outcome.
+This version sends one in-app reminder per guardian per notice. PostgreSQL full-text search ranks passages within the authenticated school. The drafting agent can cite only the passages selected by the research agent. The saved proposal and both AI runs share a workflow ID. Platform operators can use it in **SQLAdmin → AI Activity** to follow the handoff. A draft and its approval are stored separately from each recipient's delivery outcome.
 
 ## Component diagram
 
@@ -11,9 +11,11 @@ flowchart LR
     A[Administrator] --> Web[React and Vite]
     G[Guardian] --> Web
     Web -->|NGINX API proxy| API[FastAPI]
-    API --> Agent[Reminder agent]
-    Agent --> Model[Configured language model]
-    Agent --> API
+    API --> Research[Policy Research Agent]
+    Research -->|Verified policy passages| Draft[Reminder Draft Agent]
+    Research --> Model[Configured language model]
+    Draft --> Model
+    Draft --> API
     API --> DB[(PostgreSQL: notices, policies, proposals, notifications)]
     Beat[Celery Beat] --> Redis[(Redis)]
     Redis --> Worker[Celery worker]
@@ -27,11 +29,12 @@ flowchart TD
     Start([Open overdue notice]) --> Audience[Find pending guardians]
     Audience --> Pending{Any pending?}
     Pending -->|No| Empty([Show no pending acknowledgements])
-    Pending -->|Yes| Search[Search school policies and validate citations]
+    Pending -->|Yes| Search[Policy Research Agent selects verified passages]
     Search --> Source{Relevant source?}
     Source -->|No| Add[Ask staff to add a relevant policy]
     Add --> Search
-    Source -->|Yes| Review[Review recipients, cited passages, and editable draft]
+    Source -->|Yes| Draft[Reminder Draft Agent writes a cited draft]
+    Draft --> Review[Review recipients, cited passages, and editable draft]
     Review --> Approve{Administrator approves?}
     Approve -->|Later| Save([Keep draft])
     Approve -->|Yes| Queue[Save approved message and queue]

@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, time, timedelta, timezone
 
 from sqladmin import BaseView, expose
@@ -29,6 +30,14 @@ class AgentActivityAdmin(BaseView):
         status = query.get("status", "")
         if status not in RUN_STATUSES:
             status = ""
+        workflow = query.get("workflow_id", "").strip()[:64]
+        workflow_id = None
+        error = ""
+        if workflow:
+            try:
+                workflow_id = uuid.UUID(workflow)
+            except ValueError:
+                error = "Enter a valid workflow ID."
         try:
             offset = max(0, int(query.get("offset", "0")))
         except ValueError:
@@ -38,9 +47,9 @@ class AgentActivityAdmin(BaseView):
         start = datetime.combine(end.date() - timedelta(days=days - 1), time.min, tzinfo=timezone.utc)
         async with SessionLocal() as session:
             report = await summarize_activity(session, start, end, organization_id=organization)
-            runs = await recent_runs(
+            runs = [] if error else await recent_runs(
                 session, start, end, organization_id=organization, status=status,
-                offset=offset, limit=PAGE_SIZE + 1,
+                offset=offset, limit=PAGE_SIZE + 1, workflow_id=workflow_id,
             )
         response = await self.templates.TemplateResponse(request, "sqladmin/agent_activity.html", {
             "title": "AI Activity",
@@ -48,6 +57,8 @@ class AgentActivityAdmin(BaseView):
             "periods": PERIODS,
             "days": days,
             "organization_id": organization or "",
+            "workflow_id": workflow,
+            "error": error,
             "status": status,
             "status_labels": {"succeeded": "Succeeded", "failed": "Failed", "timed_out": "Timed out"},
             "agent_labels": AGENT_LABELS,
@@ -56,6 +67,6 @@ class AgentActivityAdmin(BaseView):
             "previous": max(0, offset - PAGE_SIZE) if offset else None,
             "next": offset + PAGE_SIZE if len(runs) > PAGE_SIZE else None,
             "utc": timezone.utc,
-        })
+        }, status_code=400 if error else 200)
         response.headers["Cache-Control"] = "no-store"
         return response

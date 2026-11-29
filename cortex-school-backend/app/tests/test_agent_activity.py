@@ -1,5 +1,6 @@
 import base64
 import json
+import uuid
 from datetime import timedelta
 from decimal import Decimal
 from time import time
@@ -71,6 +72,7 @@ async def test_chat_records_reported_usage_and_safe_timeout_status(db_session, m
 async def test_school_analytics_and_operator_view_use_the_correct_school_scope(db_session, monkeypatch):
     await seed_schools(db_session)
     now = utcnow()
+    workflow_id = uuid.uuid4()
     db_session.add_all([
         AgentRun(organization_id=SCHOOL, agent="school_chat", provider="openrouter", model="chat-test",
                  status="succeeded", started_at=now - timedelta(minutes=1), duration_ms=100,
@@ -80,7 +82,10 @@ async def test_school_analytics_and_operator_view_use_the_correct_school_scope(d
         AgentRun(organization_id=SCHOOL, agent="school_chat", provider="openai", status="failed",
                  started_at=now - timedelta(days=8), duration_ms=900),
         AgentRun(organization_id=OTHER, agent="reminder_draft", provider="openai", model="other-school-model",
-                 status="failed", error_code="no_matching_policy", started_at=now, duration_ms=800),
+                 status="failed", error_code="no_matching_policy", started_at=now, duration_ms=800,
+                 workflow_id=workflow_id),
+        AgentRun(organization_id=OTHER, agent="policy_research", provider="openai", model="research-model",
+                 status="succeeded", started_at=now - timedelta(seconds=1), duration_ms=100, workflow_id=workflow_id),
     ])
     await db_session.commit()
 
@@ -121,4 +126,9 @@ async def test_school_analytics_and_operator_view_use_the_correct_school_scope(d
         assert SCHOOL in filtered.text and OTHER not in filtered.text
         assert "other-school-model" not in filtered.text and "Timed out" in filtered.text
         assert "chat-test" in filtered.text
+        workflow = await client.get(path, params={"workflow_id": str(workflow_id)})
+        assert workflow.status_code == 200, workflow.text
+        assert "other-school-model" in workflow.text and "research-model" in workflow.text
+        assert "chat-test" not in workflow.text
+        assert (await client.get(path, params={"workflow_id": "invalid"})).status_code == 400
         assert (await client.post(path)).status_code == 405

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -80,7 +81,9 @@ def _failure(exc: Exception) -> tuple[RunStatus, str]:
 
 
 @asynccontextmanager
-async def measure_agent_run(organization_id: str, agent: AgentName, *, enabled=True):
+async def measure_agent_run(
+    organization_id: str, agent: AgentName, *, enabled=True, workflow_id: uuid.UUID | None = None,
+):
     llm = settings.llm
     use_router = bool(llm.OPENROUTER_API_KEY)
     measurement = AgentMeasurement(
@@ -108,6 +111,7 @@ async def measure_agent_run(organization_id: str, agent: AgentName, *, enabled=T
                     session.add(AgentRun(
                         organization_id=organization_id,
                         agent=agent,
+                        workflow_id=workflow_id,
                         provider=measurement.provider,
                         model=measurement.model,
                         status=status,

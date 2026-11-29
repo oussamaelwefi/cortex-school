@@ -26,7 +26,7 @@ type Totals = {
 type Bucket = { start: string; end: string; totals: Totals };
 type Classroom = { id: string; name: string; academic_year: string; attendance: Attendance };
 type AgentRunSummary = {
-  agent: "school_chat" | "reminder_draft";
+  agent: "school_chat" | "policy_research" | "reminder_draft";
   runs: number;
   succeeded: number;
   failed: number;
@@ -308,7 +308,8 @@ function AgentActivity({ report }: { report: AgentActivityReport }) {
   const titleId = useId();
   const agentNames = {
     school_chat: "School assistant",
-    reminder_draft: "Reminder assistant",
+    policy_research: "Policy Research Agent",
+    reminder_draft: "Reminder Draft Agent",
   };
   const duration = (ms: number) => new Intl.NumberFormat(getLocale(), {
     style: "unit", unit: ms < 1000 ? "millisecond" : "second", maximumFractionDigits: 2,

@@ -47,6 +47,7 @@ class ReminderProposal(Base, TimestampMixin):
     )
     status: Mapped[str] = mapped_column(String(16), default="draft")
     generated_by_ai: Mapped[bool] = mapped_column(default=False, server_default=false())
+    workflow_id: Mapped[uuid.UUID | None]
     draft_message: Mapped[str] = mapped_column(Text)
     sources: Mapped[list[dict]] = mapped_column(JSONB)
     approved_message: Mapped[str | None] = mapped_column(Text)

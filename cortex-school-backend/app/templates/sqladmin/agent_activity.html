@@ -12,6 +12,9 @@
         <label class="form-label mb-0 flex-grow-1">Organization ID
           <input class="form-control" name="organization_id" value="{{ organization_id }}" maxlength="255" placeholder="All schools">
         </label>
+        <label class="form-label mb-0 flex-grow-1">Workflow ID
+          <input class="form-control" name="workflow_id" value="{{ workflow_id }}" maxlength="36" placeholder="All workflows">
+        </label>
         <label class="form-label mb-0">Recent run status
           <select name="status" class="form-select">
             <option value="">All statuses</option>
@@ -21,6 +24,7 @@
         <button class="btn btn-primary align-self-end" type="submit">Apply filters / Refresh</button>
       </form>
     </div>
+    {% if error %}<div class="alert alert-danger m-3" role="alert">{{ error }}</div>{% endif %}
     <div class="card-body pb-2">
       <h2 class="card-title">Run summary</h2>
       <p class="text-secondary mb-0">Usage totals include runs reporting tokens or cost. Duration includes all recorded outcomes.</p>
@@ -65,7 +69,12 @@
           {% for run in runs %}
           <tr>
             <td>{{ run.started_at.astimezone(utc).strftime('%d %b %Y %H:%M:%S') }}</td><td>{{ run.organization_id }}</td>
-            <td>{{ agent_labels[run.agent] }}<div class="small text-secondary">{{ run.id }}</div></td>
+            <td>
+              {{ agent_labels[run.agent] }}<div class="small text-secondary">{{ run.id }}</div>
+              {% if run.workflow_id %}
+                <div class="small"><a href="{{ request.url.include_query_params(workflow_id=run.workflow_id, status='', offset=0) }}">Workflow {{ run.workflow_id }}</a></div>
+              {% endif %}
+            </td>
             <td>{{ run.provider }}<div class="small text-secondary">{{ run.model or '—' }}</div></td>
             <td>{{ status_labels[run.status] }}{% if run.error_code %}<div class="small text-secondary">{{ run.error_code|replace('_', ' ')|capitalize }}</div>{% endif %}</td>
             <td>{{ run.duration_ms }} ms</td>

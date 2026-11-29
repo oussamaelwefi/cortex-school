@@ -69,6 +69,7 @@ class ReminderRecipient(BaseModel):
 
 class ReminderProposalResponse(BaseModel):
     id: uuid.UUID
+    workflow_id: uuid.UUID | None = None
     status: Literal["draft", "queued", "completed"]
     message: str
     sources: list[PolicySource]

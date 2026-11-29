@@ -1,6 +1,7 @@
 import asyncio
 import json
 import uuid
+from collections import defaultdict
 from datetime import timedelta
 from io import BytesIO
 
@@ -10,10 +11,11 @@ from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from core.db import SessionLocal, utcnow
 from main import app
+from modules.agent_activity.models import AgentRun
 from modules.reminders import agent
 from modules.reminders.models import SchoolPolicyFile, SchoolPolicyPassage
 from modules.reminders.policy import add_policy, search_policy
@@ -32,28 +34,33 @@ class ReminderModel:
     def __init__(self):
         self.citation = None
         self.invalid_citation = False
+        self.invalid_research_citation = False
         self.policy_result = ""
+        self.draft_inputs = []
 
     def bind_tools(self, tools, **kwargs):
-        assert [tool.name for tool in tools[:2]] == ["get_acknowledgement_detail", "search_school_policy"]
+        self.tools = [tool.__name__ for tool in tools]
+        assert self.tools in (["SearchReminderPolicies", "PolicyResearchSelection"], ["ReminderDraft"])
         return self
 
     async def ainvoke(self, messages):
-        if len(messages) == 2:
-            name, arguments = "get_acknowledgement_detail", {}
-        elif len(messages) == 4:
-            assert "Guardian-" not in messages[-1].content
-            name, arguments = "search_school_policy", {"keywords": ["pickup"]}
+        assert "Guardian-" not in messages[1].content
+        if self.tools == ["ReminderDraft"]:
+            payload = json.loads(messages[1].content)
+            self.draft_inputs.append(payload)
+            assert [source["id"] for source in payload["verified_policy_passages"]] == [self.citation]
+            name = "ReminderDraft"
+            citation = str(uuid.uuid4()) if self.invalid_citation else self.citation
+            arguments = {"message": "Please acknowledge the pickup notice in the school portal.", "source_ids": [citation]}
+        elif len(messages) == 2:
+            name, arguments = "SearchReminderPolicies", {"keywords": ["pickup"]}
         else:
             self.policy_result = messages[-1].content
             sources = json.loads(self.policy_result)
             self.citation = sources[0]["id"] if sources else None
-            name = "ReminderDraft"
-            if not self.citation:
-                arguments = {"message": None, "source_ids": []}
-            else:
-                citation = str(uuid.uuid4()) if self.invalid_citation else self.citation
-                arguments = {"message": "Please acknowledge the pickup notice in the school portal.", "source_ids": [citation]}
+            name = "PolicyResearchSelection"
+            citation = str(uuid.uuid4()) if self.invalid_research_citation else self.citation
+            arguments = {"source_ids": [citation] if citation else []}
         return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": f"tool-{len(messages)}"}])
 
 
@@ -157,6 +164,7 @@ async def test_review_and_execute(monkeypatch, draft_method):
             })).status_code == 201
             if use_policy:
                 assert (await client.post(review_path, headers=admin)).status_code == 422
+                assert model.draft_inputs == []
                 if draft_method == "pdf":
                     pdf_path = f"{policy_path}/pdf"
                     uploaded_file = {"file": ("Pickup policy.pdf", policy_pdf(), "application/pdf")}
@@ -207,6 +215,10 @@ async def test_review_and_execute(monkeypatch, draft_method):
                         "title": "Pickup policy", "text": "# Pickup acknowledgement\nUse the school portal for pickup acknowledgements."
                     })).status_code == 201
 
+                model.invalid_research_citation = True
+                assert (await client.post(review_path, headers=admin)).status_code == 502
+                assert model.draft_inputs == []
+                model.invalid_research_citation = False
                 model.invalid_citation = True
                 assert (await client.post(review_path, headers=admin)).status_code == 502
                 model.invalid_citation = False
@@ -224,12 +236,18 @@ async def test_review_and_execute(monkeypatch, draft_method):
             assert awaiting["sent"] == 0
             assert {row["guardian_id"] for row in proposal["recipients"]} == {late, pending}
             if use_policy:
+                assert len(model.draft_inputs) == 2
+                assert proposal["workflow_id"]
                 assert proposal["sources"][0]["id"] == model.citation
                 expected_heading = "Page 2" if draft_method == "pdf" else "Pickup acknowledgement"
                 assert proposal["sources"][0]["heading"] == expected_heading
                 assert "Use the school portal" in proposal["sources"][0]["excerpt"]
                 assert "Other school" not in model.policy_result
+                retry = await client.post(review_path, headers=admin)
+                assert retry.json()["proposal"]["workflow_id"] == proposal["workflow_id"]
+                assert len(model.draft_inputs) == 2
             else:
+                assert proposal["workflow_id"] is None
                 assert proposal["message"] == standard_message
                 assert proposal["sources"] == []
                 retry = await client.post(review_path, headers=admin, json={"message": standard_message})
@@ -261,8 +279,24 @@ async def test_review_and_execute(monkeypatch, draft_method):
                 "processed": expected, "sent": expected, "skipped": expected, "failed": 0,
             }
             if use_policy:
-                run, = activity["agents"]
-                assert (run["agent"], run["runs"], run["succeeded"], run["failed"]) == ("reminder_draft", 3, 1, 2)
+                assert {run["agent"]: (run["runs"], run["succeeded"], run["failed"]) for run in activity["agents"]} == {
+                    "policy_research": (4, 2, 2), "reminder_draft": (2, 1, 1),
+                }
+                async with SessionLocal() as session:
+                    agent_runs = (await session.scalars(select(AgentRun).where(
+                        AgentRun.organization_id == organization,
+                    ).order_by(AgentRun.started_at))).all()
+                workflows = defaultdict(list)
+                for run in agent_runs:
+                    assert run.workflow_id is not None
+                    workflows[str(run.workflow_id)].append((run.agent, run.status, run.error_code))
+                assert len(workflows) == 4
+                assert workflows[proposal["workflow_id"]] == [
+                    ("policy_research", "succeeded", None), ("reminder_draft", "succeeded", None),
+                ]
+                assert [("policy_research", "failed", "no_matching_policy")] in workflows.values()
+                assert [("policy_research", "failed", "invalid_response")] in workflows.values()
+                assert [("policy_research", "succeeded", None), ("reminder_draft", "failed", "invalid_response")] in workflows.values()
             else:
                 assert activity["agents"] == []
             notifications = (await client.get(notification_path, headers=headers(pending))).json()

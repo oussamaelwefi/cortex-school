@@ -110,6 +110,10 @@ async def test_live_guardian_sign_in_and_cited_tutor_summary(db_session):
 @pytest.mark.asyncio
 async def test_live_reminder_agent_cites_school_pickup_policy(db_session):
     organization_id = "org_ci_policy_fixture"
+    db_session.add(Country(code="TN", name="Tunisia", calling_code="+216"))
+    await db_session.flush()
+    db_session.add(School(organization_id=organization_id, country_code="TN"))
+    await db_session.commit()
     policy = await add_policy(db_session, organization_id, "School pickup", [
         ("Pickup gate", "Guardians collect students at the north gate during school pickup."),
     ])

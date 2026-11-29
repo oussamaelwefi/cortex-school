@@ -203,12 +203,13 @@ their own school. Platform operators can open **AI Activity** in SQLAdmin at
 organization ID. The operator view is read-only and requires the existing WorkOS
 platform operator session.
 
-The Assistant and reminder assistant record outcome, duration, provider, model,
-and usage when available. Run records contain no prompts, replies, or school
-records. Reminder outcomes count saved AI proposals and recipient deliveries
-separately. Reports start with new runs and proposals created after deployment.
+The School Assistant, Policy Research Agent, and Reminder Draft Agent record
+outcome, duration, provider, model, and usage when available. Run records contain
+operational metadata. The two reminder stages share a workflow ID that also
+appears on the saved proposal. SQLAdmin can filter recent runs by this ID.
+Reminder outcomes count saved proposals and recipient deliveries separately.
 
-On Railway, apply migration `9f18a30d62be` through the backend Pre-Deploy Command
+On Railway, apply migrations through `4d7c28e1a603` with the backend Pre-Deploy Command
 `python -m alembic upgrade head`, then deploy the updated frontend with the API.
 
 ## School-data chat
