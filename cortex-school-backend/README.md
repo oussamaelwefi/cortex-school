@@ -199,8 +199,8 @@ Repeating this import preserves any subsequent family reads and acknowledgements
 
 School administrators can review **AI Activity** in **School analytics** for
 their own school. Platform operators can open **AI Activity** in SQLAdmin at
-`/admin/ai-activity` to review cross-school totals and recent runs, or filter by
-organization ID. The operator view is read-only and requires the existing WorkOS
+`/admin/ai-activity` to review cross-school totals and recent runs, or select a
+school by name. The operator view is read-only and requires the existing WorkOS
 platform operator session.
 
 The School Assistant, Policy Research Agent, and Reminder Draft Agent record

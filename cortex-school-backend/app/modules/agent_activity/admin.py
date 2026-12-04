@@ -1,17 +1,50 @@
+import asyncio
+import logging
 import uuid
+from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 
+import httpx
 from sqladmin import BaseView, expose
+from sqlalchemy import select
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
+from workos import AsyncWorkOSClient, WorkOSError
 
 from core.auth import has_operator_session
+from core.config import settings
 from core.db import SessionLocal, utcnow
 from modules.agent_activity.models import AGENT_LABELS, RUN_STATUSES
 from modules.agent_activity.reporting import recent_runs, summarize_activity
+from modules.onboarding.models import SchoolRequest, SchoolRequestStatus
+from modules.schools.models import School
 
 PERIODS = (7, 30, 90)
 PAGE_SIZE = 50
+logger = logging.getLogger(__name__)
+
+
+async def _load_legacy_school_names(names: dict[str, str | None]) -> None:
+    missing = {organization_id for organization_id, name in names.items() if not name}
+    if not missing or not settings.WORKOS_API_KEY:
+        return
+
+    try:
+        async with asyncio.timeout(3), AsyncWorkOSClient(
+            api_key=settings.WORKOS_API_KEY,
+            base_url=settings.WORKOS_API_BASE_URL,
+            request_timeout=3,
+            max_retries=0,
+        ) as client:
+            organizations = await client.organizations.list_organizations(limit=100)
+            async for organization in organizations:
+                if organization.id in missing and organization.name:
+                    names[organization.id] = organization.name
+                    missing.remove(organization.id)
+                    if not missing:
+                        break
+    except (TimeoutError, WorkOSError, httpx.HTTPError):
+        logger.warning("Some school names could not be loaded from WorkOS")
 
 
 class AgentActivityAdmin(BaseView):
@@ -46,17 +79,36 @@ class AgentActivityAdmin(BaseView):
         end = utcnow()
         start = datetime.combine(end.date() - timedelta(days=days - 1), time.min, tzinfo=timezone.utc)
         async with SessionLocal() as session:
+            school_rows = await session.execute(
+                select(School.organization_id, SchoolRequest.school_name).outerjoin(
+                    SchoolRequest,
+                    (SchoolRequest.organization_id == School.organization_id)
+                    & (SchoolRequest.status == SchoolRequestStatus.APPROVED),
+                )
+            )
+            school_names = dict(school_rows.tuples().all())
             report = await summarize_activity(session, start, end, organization_id=organization)
             runs = [] if error else await recent_runs(
                 session, start, end, organization_id=organization, status=status,
                 offset=offset, limit=PAGE_SIZE + 1, workflow_id=workflow_id,
             )
+        await _load_legacy_school_names(school_names)
+        ordered_schools = sorted(
+            ((organization_id, name or organization_id) for organization_id, name in school_names.items()),
+            key=lambda school: (school[1].casefold(), school[0]),
+        )
+        name_counts = Counter(name.casefold() for _, name in ordered_schools)
+        schools = {
+            organization_id: f"{name} ({organization_id})" if name_counts[name.casefold()] > 1 else name
+            for organization_id, name in ordered_schools
+        }
         response = await self.templates.TemplateResponse(request, "sqladmin/agent_activity.html", {
             "title": "AI Activity",
             "subtitle": "Agent runs and reminder outcomes across schools",
             "periods": PERIODS,
             "days": days,
             "organization_id": organization or "",
+            "schools": schools,
             "workflow_id": workflow,
             "error": error,
             "status": status,

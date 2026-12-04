@@ -4,6 +4,8 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 from time import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,6 +18,7 @@ from core.config import settings
 from core.db import SessionLocal, utcnow
 from main import create_app
 from modules.agent_activity.models import AgentRun
+from modules.onboarding.models import SchoolRequest, SchoolRequestStatus
 from modules.schools.models import Country, School
 from test_school_chat import Model, call, user
 
@@ -71,6 +74,12 @@ async def test_chat_records_reported_usage_and_safe_timeout_status(db_session, m
 @pytest.mark.asyncio
 async def test_school_analytics_and_operator_view_use_the_correct_school_scope(db_session, monkeypatch):
     await seed_schools(db_session)
+    db_session.add(SchoolRequest(
+        organization_id=SCHOOL, school_name="Zaytouna School", country_code="TN",
+        timezone="Africa/Tunis", requester_user_id="user_requester",
+        requester_email="requester@example.org", requester_name="School Requester",
+        status=SchoolRequestStatus.APPROVED,
+    ))
     now = utcnow()
     workflow_id = uuid.uuid4()
     db_session.add_all([
@@ -93,7 +102,23 @@ async def test_school_analytics_and_operator_view_use_the_correct_school_scope(d
         return {"sub": "user_school", "org_id": SCHOOL,
                 "permissions": ["school:manage"] if token == "admin" else []}
 
+    async def organizations(*, limit):
+        assert limit == 100
+        yield SimpleNamespace(id="org_without_school", name="External Organization")
+        yield SimpleNamespace(id=OTHER, name="Atlas School")
+
+    list_organizations = AsyncMock(side_effect=organizations)
+
+    class FakeWorkOS:
+        async def __aenter__(self):
+            return SimpleNamespace(organizations=SimpleNamespace(list_organizations=list_organizations))
+
+        async def __aexit__(self, *args):
+            pass
+
     monkeypatch.setattr("core.auth.verify_workos_access_token", verify)
+    monkeypatch.setattr("modules.agent_activity.admin.AsyncWorkOSClient", lambda **kwargs: FakeWorkOS())
+    monkeypatch.setattr(settings, "WORKOS_API_KEY", "test-only-key")
     monkeypatch.setattr(settings, "WORKOS_OPERATOR_USER_IDS", [OPERATOR])
     monkeypatch.setattr(settings, "ADMIN_SESSION_SECRET", "test-only-agent-activity-cookie-key-827e91")
     app = create_app()
@@ -119,12 +144,19 @@ async def test_school_analytics_and_operator_view_use_the_correct_school_scope(d
         overview = await client.get(path, params={"days": 7})
         assert overview.status_code == 200, overview.text
         assert overview.headers["Cache-Control"] == "no-store"
-        assert SCHOOL in overview.text and OTHER in overview.text
+        assert '<option value="" selected>All schools</option>' in overview.text
+        atlas = f'<option value="{OTHER}">Atlas School</option>'
+        zaytouna = f'<option value="{SCHOOL}">Zaytouna School</option>'
+        assert overview.text.index(atlas) < overview.text.index(zaytouna)
+        assert "External Organization" not in overview.text
+        assert "other-school-model" in overview.text and "chat-test" in overview.text
         assert "No matching policy" in overview.text
         filtered = await client.get(path, params={"days": 7, "organization_id": SCHOOL, "status": "timed_out"})
         assert filtered.status_code == 200, filtered.text
-        assert SCHOOL in filtered.text and OTHER not in filtered.text
+        assert f'<option value="{SCHOOL}" selected>Zaytouna School</option>' in filtered.text
+        assert atlas in filtered.text
         assert "other-school-model" not in filtered.text and "Timed out" in filtered.text
+        assert "Reminder Draft Agent" not in filtered.text
         assert "chat-test" in filtered.text
         workflow = await client.get(path, params={"workflow_id": str(workflow_id)})
         assert workflow.status_code == 200, workflow.text
@@ -132,3 +164,9 @@ async def test_school_analytics_and_operator_view_use_the_correct_school_scope(d
         assert "chat-test" not in workflow.text
         assert (await client.get(path, params={"workflow_id": "invalid"})).status_code == 400
         assert (await client.post(path)).status_code == 405
+
+        list_organizations.side_effect = httpx.ReadTimeout("WorkOS is unavailable")
+        fallback = await client.get(path, params={"organization_id": OTHER})
+        assert fallback.status_code == 200, fallback.text
+        assert f'<option value="{OTHER}" selected>{OTHER}</option>' in fallback.text
+        assert "other-school-model" in fallback.text and "chat-test" not in fallback.text

@@ -9,8 +9,16 @@
             {% for value in periods %}<option value="{{ value }}" {% if value == days %}selected{% endif %}>Last {{ value }} days</option>{% endfor %}
           </select>
         </label>
-        <label class="form-label mb-0 flex-grow-1">Organization ID
-          <input class="form-control" name="organization_id" value="{{ organization_id }}" maxlength="255" placeholder="All schools">
+        <label class="form-label mb-0 flex-grow-1">School
+          <select name="organization_id" class="form-select">
+            <option value=""{% if not organization_id %} selected{% endif %}>All schools</option>
+            {% for value, label in schools.items() %}
+            <option value="{{ value }}"{% if value == organization_id %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+            {% if organization_id and organization_id not in schools %}
+            <option value="{{ organization_id }}" selected>{{ organization_id }}</option>
+            {% endif %}
+          </select>
         </label>
         <label class="form-label mb-0 flex-grow-1">Workflow ID
           <input class="form-control" name="workflow_id" value="{{ workflow_id }}" maxlength="36" placeholder="All workflows">
