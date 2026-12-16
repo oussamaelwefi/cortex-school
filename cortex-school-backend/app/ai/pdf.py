@@ -6,12 +6,19 @@ import logging
 import re
 import textwrap
 import time
+import unicodedata
+from dataclasses import dataclass
 from io import BytesIO
 
 import httpx
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import Send
+from langsmith import tracing_context
 from pydantic import BaseModel
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
+from typing_extensions import NotRequired, TypedDict
 
 from core.config import settings
 
@@ -19,6 +26,9 @@ logger = logging.getLogger(__name__)
 OCR_BATCH_PAGES = 8
 MAX_PAGE_CONTENT_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MIN_TEXT_QUALITY = 0.80
+SHORT_IMAGE_TEXT = 40
+TOO_MUCH_TEXT = "This PDF contains too much text. Split it into smaller files."
 
 
 class PDFImportError(Exception):
@@ -132,15 +142,137 @@ def read_scans(reader: PdfReader, numbers: list[int]) -> dict[int, str]:
         raise OCRUnavailable("Scanned pages could not be read by Mistral OCR. Please try again later.") from None
 
 
+@dataclass(frozen=True)
+class PDFContext:
+    reader: PdfReader
+    max_chars: int
+
+
+@dataclass(frozen=True)
+class PageAnalysis:
+    text: str
+    quality: float
+    has_graphics: bool
+
+
+class PDFState(TypedDict):
+    numbers: list[int]
+    analysis: NotRequired[dict[int, PageAnalysis]]
+    native: NotRequired[dict[int, str]]
+    recognized: NotRequired[dict[int, str]]
+    pages: NotRequired[dict[int, str]]
+
+
+def text_quality(text: str) -> float:
+    """Share of usable glyphs, independent of the language and alphabet."""
+    # Treat each unresolved font reference as one missing glyph.
+    text = re.sub(r"\(cid:\d+\)", "\ufffd", text, flags=re.IGNORECASE)
+    total = bad = 0
+    for char in text:
+        if char.isspace() or unicodedata.category(char) == "Cf":
+            continue
+        total += 1
+        if char == "\ufffd" or unicodedata.category(char) in {"Cc", "Cn", "Co", "Cs"}:
+            bad += 1
+    return (total - bad) / total if total else 0.0
+
+
+def _analyze_pages(state: PDFState, runtime: Runtime[PDFContext]) -> dict:
+    analysis = {}
+    length = 0
+    for number in state["numbers"]:
+        page = runtime.context.reader.pages[number - 1]
+        contents = page.get_contents()
+        if contents is None:
+            continue
+        if len(contents.get_data()) > MAX_PAGE_CONTENT_BYTES:
+            raise PDFImportError("A page in this PDF is too complex to import.")
+        text = clean_ocr(page.extract_text())
+        length += len(text)
+        if length > runtime.context.max_chars:
+            raise PDFImportError(TOO_MUCH_TEXT)
+        # Inspect actual PDF operators, not words like "Do" inside a text string.
+        has_graphics = len(text) < SHORT_IMAGE_TEXT and any(
+            operator in (b"Do", b"INLINE IMAGE") for _, operator in contents.operations
+        )
+        analysis[number] = PageAnalysis(text, text_quality(text), has_graphics)
+    return {"analysis": analysis}
+
+
+def _route_pages(state: PDFState) -> list[Send]:
+    """Route per page, then dispatch each group once to preserve OCR batching."""
+    native, scans = {}, {}
+    for number, page in state["analysis"].items():
+        if not page.text and not page.has_graphics:
+            continue
+        if page.quality < MIN_TEXT_QUALITY:
+            scans[number] = ""  # Never fall back to corrupt text.
+        elif page.has_graphics:
+            scans[number] = page.text  # A scan may have a selectable header.
+        else:
+            native[number] = page.text
+    branches = []
+    if native:
+        branches.append(Send("use_text", native))
+    if scans:
+        branches.append(Send("mistral_ocr", scans))
+    if not branches:
+        raise PDFImportError("This PDF has no readable text.")
+    return branches
+
+
+def _use_text(pages: dict[int, str]) -> dict:
+    return {"native": pages}
+
+
+def _recognize_pages(pages: dict[int, str], runtime: Runtime[PDFContext]) -> dict:
+    if not settings.llm.OPENROUTER_API_KEY:
+        if not all(pages.values()):
+            raise OCRUnavailable("Scanned PDF support requires Mistral OCR. Contact your administrator.")
+        return {"recognized": pages}
+    results = read_scans(runtime.context.reader, list(pages))
+    recognized = {}
+    for number, fallback in pages.items():
+        text = results[number]
+        if text and text_quality(text) < MIN_TEXT_QUALITY:
+            raise OCRUnavailable("Scanned pages could not be read by Mistral OCR. Please try again later.")
+        if text or fallback:
+            recognized[number] = text or fallback
+    return {"recognized": recognized}
+
+
+def _merge_pages(state: PDFState, runtime: Runtime[PDFContext]) -> dict:
+    pages = {**state.get("native", {}), **state.get("recognized", {})}
+    if not pages:
+        raise PDFImportError("This PDF has no readable text.")
+    if sum(map(len, pages.values())) > runtime.context.max_chars:
+        raise PDFImportError(TOO_MUCH_TEXT)
+    return {"pages": dict(sorted(pages.items()))}
+
+
+def _build_pdf_graph():
+    graph = StateGraph(PDFState, context_schema=PDFContext)
+    graph.add_node("analyze", _analyze_pages)
+    graph.add_node("use_text", _use_text)
+    graph.add_node("mistral_ocr", _recognize_pages)
+    graph.add_node("merge", _merge_pages)
+    graph.add_edge(START, "analyze")
+    graph.add_conditional_edges("analyze", _route_pages, ["use_text", "mistral_ocr"])
+    graph.add_edge("use_text", "merge")
+    graph.add_edge("mistral_ocr", "merge")
+    graph.add_edge("merge", END)
+    return graph.compile()
+
+
+_pdf_graph = _build_pdf_graph()
+
+
 def extract_pdf(
     data: bytes, *, max_pages: int = 100, max_chars: int = 400_000,
     first_page: int = 1, last_page: int | None = None,
 ) -> tuple[int, dict[int, str]]:
     if b"%PDF-" not in data[:1024]:
         raise PDFImportError("Choose a valid PDF file.")
-    texts = {}
-    scans = []
-    length = 0
     try:
         with PdfReader(BytesIO(data)) as reader:
             if reader.is_encrypted:
@@ -148,33 +280,10 @@ def extract_pdf(
             total = len(reader.pages)
             if not 0 < total <= max_pages:
                 raise PDFImportError(f"Choose a PDF with {max_pages} pages or fewer.")
-            for number in range(first_page, min(last_page or total, total) + 1):
-                page = reader.pages[number - 1]
-                contents = page.get_contents()
-                if contents is None:
-                    continue
-                stream = contents.get_data()
-                if len(stream) > MAX_PAGE_CONTENT_BYTES:
-                    raise PDFImportError("A page in this PDF is too complex to import.")
-                text = clean_ocr(page.extract_text())
-                length += len(text)
-                if length > max_chars:
-                    raise PDFImportError("This PDF contains too much text. Split it into smaller files.")
-                if text:
-                    texts[number] = text
-                # A scan can have a selectable running header or page number.
-                if len(text) < 40 and re.search(rb"\b(Do|BI)\b", stream):
-                    scans.append(number)
-            if not settings.llm.OPENROUTER_API_KEY and any(number not in texts for number in scans):
-                raise OCRUnavailable("Scanned PDF support requires Mistral OCR. Contact your administrator.")
-            if scans and settings.llm.OPENROUTER_API_KEY:
-                for number, text in read_scans(reader, scans).items():
-                    if text:
-                        texts[number] = text
+            numbers = list(range(first_page, min(last_page or total, total) + 1))
+            # No persistent graph state or tracing of school documents.
+            with tracing_context(enabled=False):
+                result = _pdf_graph.invoke({"numbers": numbers}, context=PDFContext(reader, max_chars))
+            return total, result["pages"]
     except (PyPdfError, ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError) as exc:
         raise PDFImportError("This PDF could not be read. Try exporting it again.") from exc
-    if sum(map(len, texts.values())) > max_chars:
-        raise PDFImportError("This PDF contains too much text. Split it into smaller files.")
-    if not texts:
-        raise PDFImportError("This PDF has no readable text.")
-    return total, dict(sorted(texts.items()))

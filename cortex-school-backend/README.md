@@ -68,10 +68,31 @@ python -m modules.tutor.import_book --organization org_example --title "Maths" -
 python -m scripts.backfill_embeddings --organization org_example
 ```
 
+### PDF routing with LangGraph
+
+The shared graph in `app/ai/pdf.py` handles school policies, classroom
+materials and automatic library imports. It runs once per document with
+tracing disabled. The routing decision uses local signals and makes no LLM call.
+
+1. PyPDF extracts text for the requested page range. The graph skips empty
+   pages without images or forms and keeps the original page numbers.
+2. A conditional edge groups pages by extraction method. A page goes to OCR
+   when fewer than 80% of its non-whitespace glyphs are usable, or when it
+   has a PDF image or form operator and fewer than 40 text characters.
+   The latter catches scans with a selectable heading. The quality heuristic
+   counts replacement characters, unresolved font references, private-use
+   and invalid characters. It cannot detect every kind of garbled text.
+3. The native branch keeps the extracted text. The OCR branch submits up to
+   eight pages per request. If OCR is unavailable and a page has no usable
+   native text, the import fails. The graph checks OCR quality, merges the
+   branches in page order and enforces the document text limit before chunking.
+
+The existing upload limits of 100 pages and 10 MB still apply. The library
+CLI accepts up to 400 pages and 30 MB. Supplying `--ocr-dir` bypasses the graph.
+
 ### Mistral via OpenRouter
 
-The backend extracts native PDF text locally. It sends suspected scans (image
-or form content and fewer than 40 text characters) to the OpenRouter
+The OCR branch sends selected pages to the OpenRouter
 [file parser](https://openrouter.ai/docs/guides/overview/multimodal/pdfs)
 with the `mistral-ocr` engine. Each page is a separate numbered PDF so file
 annotations map to the original page even if returned out of order.

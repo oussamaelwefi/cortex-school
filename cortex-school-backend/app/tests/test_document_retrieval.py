@@ -5,10 +5,10 @@ import httpx
 import pytest
 from sqlalchemy import select
 from fastapi import HTTPException
-from pypdf import PdfReader, PdfWriter
+from pypdf import PageObject, PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
-from ai.pdf import PDFImportError, extract_pdf, parse_scans
+from ai.pdf import OCRUnavailable, PDFImportError, extract_pdf, parse_scans, text_quality
 from ai.retrieval import embed
 from core.config import settings
 from modules.reminders.policy import add_policy, search_policy
@@ -69,6 +69,64 @@ def scanned_pdf(mixed=False):
     output = BytesIO()
     writer.write(output)
     return output.getvalue()
+
+
+def test_graph_preserves_short_text_and_ignores_blank_pages(monkeypatch):
+    def unexpected_ocr(*args):
+        pytest.fail("Readable text and blank pages do not require OCR")
+
+    monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "example")
+    monkeypatch.setattr("ai.pdf.read_scans", unexpected_ocr)
+    # Do in a text string is not a PDF drawing operator.
+    data = lesson_pdf().replace(b"Fractions represent equal parts of a whole.", b"Do the math.".ljust(43))
+    assert extract_pdf(data) == (1, {1: "Do the math."})
+    with pytest.raises(PDFImportError, match="no readable text"):
+        extract_pdf(lesson_pdf(False))
+    assert text_quality("الرياضيات\u200f ٢ × ٣ = ٦\nÉcole") == 1
+
+
+@pytest.mark.parametrize("corrupt", ["\ufffd" * 60, "(cid:125)" * 10, "\ue022" * 50])
+def test_graph_uses_ocr_for_broken_text_even_without_images(monkeypatch, corrupt):
+    monkeypatch.setattr(PageObject, "extract_text", lambda page: corrupt)
+    with pytest.raises(OCRUnavailable, match="requires Mistral"):
+        extract_pdf(lesson_pdf())
+    monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "example")
+    monkeypatch.setattr("ai.pdf.read_scans", lambda reader, numbers: {n: "Géométrie" for n in numbers})
+    assert extract_pdf(lesson_pdf()) == (1, {1: "Géométrie"})
+    monkeypatch.setattr("ai.pdf.read_scans", lambda reader, numbers: {1: corrupt})
+    with pytest.raises(OCRUnavailable):
+        extract_pdf(lesson_pdf())
+
+
+def test_graph_groups_only_scans_and_preserves_page_range(monkeypatch):
+    writer = PdfWriter()
+    writer.append(PdfReader(BytesIO(scanned_pdf(mixed=True))))
+    writer.append(PdfReader(BytesIO(scanned_pdf(mixed=True))))
+    output = BytesIO()
+    writer.write(output)
+    calls = []
+
+    def recognize(reader, numbers):
+        calls.append(numbers)
+        return {number: f"Scan {number}" for number in reversed(numbers)}
+
+    monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "example")
+    monkeypatch.setattr("ai.pdf.read_scans", recognize)
+    total, texts = extract_pdf(output.getvalue(), first_page=2, last_page=6)
+    assert calls == [[3, 6]]
+    assert total == 6
+    assert list(texts.items()) == [
+        (3, "Scan 3"), (4, "Fractions represent equal parts of a whole."), (6, "Scan 6"),
+    ]
+    assert extract_pdf(output.getvalue(), first_page=4, last_page=5) == (6, {4: texts[4]})
+    assert calls == [[3, 6]]
+
+
+def test_graph_replaces_selectable_header_on_a_scan(monkeypatch):
+    monkeypatch.setattr(PageObject, "extract_text", lambda page: "Chapter 1")
+    monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "example")
+    monkeypatch.setattr("ai.pdf.read_scans", lambda reader, numbers: {1: "Chapter 1\nFull content"})
+    assert extract_pdf(scanned_pdf()) == (1, {1: "Chapter 1\nFull content"})
 
 
 def test_ocr_only_sends_scans_and_preserves_page_numbers(monkeypatch):
