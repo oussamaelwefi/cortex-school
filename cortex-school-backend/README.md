@@ -90,6 +90,10 @@ tracing disabled. The routing decision uses local signals and makes no LLM call.
 The existing upload limits of 100 pages and 10 MB still apply. The library
 CLI accepts up to 400 pages and 30 MB. Supplying `--ocr-dir` bypasses the graph.
 
+To check PDF routing without spending OpenRouter credits, run
+`python -m pytest -q tests/test_document_retrieval.py -k graph` from `app/`.
+These tests simulate OCR and check page order, blank pages and damaged text.
+
 ### Mistral via OpenRouter
 
 The OCR branch sends selected pages to the OpenRouter
