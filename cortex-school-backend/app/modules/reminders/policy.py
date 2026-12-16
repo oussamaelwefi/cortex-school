@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai.retrieval import embed_passages, rank_passages
 from modules.reminders.models import ReminderDelivery, ReminderProposal, SchoolPolicyFile, SchoolPolicyPassage
 from modules.reminders.schemas import GuardianPolicySource, PolicySource, SchoolPolicyFileResponse, SchoolPolicyResponse
 
@@ -49,6 +50,14 @@ async def add_policy(
 ) -> SchoolPolicyResponse:
     passages = list(passages)
     document_id = uuid.uuid4()
+    records = [
+        SchoolPolicyPassage(
+            organization_id=organization_id, document_id=document_id, title=title, heading=heading,
+            excerpt=excerpt, search_text=normalize_search(f"{title} {heading} {excerpt}"),
+        )
+        for heading, excerpt in passages
+    ]
+    await embed_passages(records)
     existing_id = None
     async with session.begin():
         if pdf is not None:
@@ -63,17 +72,7 @@ async def add_policy(
             else:
                 existing_file.content = pdf
         if existing_id is None:
-            session.add_all([
-                SchoolPolicyPassage(
-                    organization_id=organization_id,
-                    document_id=document_id,
-                    title=title,
-                    heading=heading,
-                    excerpt=excerpt,
-                    search_text=normalize_search(f"{title} {heading} {excerpt}"),
-                )
-                for heading, excerpt in passages
-            ])
+            session.add_all(records)
     return SchoolPolicyResponse(
         id=document_id, title=title, passage_count=len(passages), has_pdf=pdf is not None
     )
@@ -201,23 +200,28 @@ async def delete_policy(session: AsyncSession, organization_id: str, document_id
     return True
 
 
-async def search_policy(
-    session: AsyncSession, organization_id: str, keywords: list[str]
-) -> list[PolicySource]:
-    words = list(dict.fromkeys(
+def policy_words(keywords: list[str]) -> list[str]:
+    return list(dict.fromkeys(
         word for keyword in keywords
         for word in re.findall(r"[^\W\d_]{3,40}", normalize_search(keyword))
     ))[:12]
+
+
+async def policy_matches(session: AsyncSession, organization_id: str, words: list[str]):
+    passage = SchoolPolicyPassage
+    statement = select(passage).where(passage.organization_id == organization_id)
+    statement = await rank_passages(statement, passage, words, " ".join(words))
+    return (await session.scalars(
+        statement.order_by(passage.created_at.desc(), passage.id).limit(3)
+    )).all()
+
+
+async def search_policy(
+    session: AsyncSession, organization_id: str, keywords: list[str]
+) -> list[PolicySource]:
+    words = policy_words(keywords)
     if not words:
         return []
-    query = func.websearch_to_tsquery("simple", " OR ".join(f'"{word}"' for word in words))
-    passage = SchoolPolicyPassage
-    statement = (
-        select(passage)
-        .where(passage.organization_id == organization_id, passage.search_vector.bool_op("@@")(query))
-        .order_by(func.ts_rank(passage.search_vector, query).desc(), passage.created_at.desc(), passage.id)
-        .limit(3)
-    )
     async with session.begin():
-        rows = (await session.scalars(statement)).all()
+        rows = await policy_matches(session, organization_id, words)
     return [PolicySource.model_validate(row, from_attributes=True) for row in rows]

@@ -417,7 +417,7 @@ function PolicyLibrary() {
             <span>{t("Policy PDF")}</span>
             <input type="file" accept=".pdf,application/pdf" required disabled={busy}
               onChange={(event) => setPdf(event.target.files?.[0])} />
-            <small>{t("Choose a PDF with selectable text, up to 10 MB and 100 pages.")}</small>
+            <small>{t("Choose a PDF up to 10 MB and 100 pages. Scans require Mistral OCR.")}</small>
             <small>{t("Guardians at your school can read uploaded PDFs online.")}</small>
           </label>
         ) : (

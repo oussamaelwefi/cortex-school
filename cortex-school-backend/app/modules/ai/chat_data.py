@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 from datetime import timedelta
 
 from ai.chat.schemas import ChatRole, ChatSource, SchoolDataQuery
@@ -23,8 +22,7 @@ from modules.invitations.models import Invitation
 from modules.members.services import MemberLookupUnavailable, list_school_members
 from modules.publications.models import PublicationRecipient, SchoolPublication
 from modules.publications.services import _active_viewer, _inbox_conditions
-from modules.reminders.models import SchoolPolicyPassage
-from modules.reminders.policy import normalize_search
+from modules.reminders.policy import policy_matches, policy_words
 from modules.schools.models import School
 from modules.student_registration.models import StudentRegistrationRequest
 from modules.student_updates.models import (
@@ -1216,36 +1214,14 @@ class SchoolDataAccess:
 
     async def search_policies(self, keywords):
         await self.ensure_access()
-        words = list(
-            dict.fromkeys(
-                word
-                for keyword in keywords
-                for word in re.findall(r"[^\W\d_]{3,40}", normalize_search(keyword))
-            )
-        )[:12]
+        words = policy_words(keywords)
         if not words:
             return {
                 "status": "ok",
                 "items": [],
                 "message": "Use topic keywords with at least three letters.",
             }
-        terms = func.websearch_to_tsquery(
-            "simple", " OR ".join(f'"{word}"' for word in words)
-        )
-        rows = (
-            await self.session.scalars(
-                select(SchoolPolicyPassage)
-                .where(
-                    SchoolPolicyPassage.organization_id == self.organization_id,
-                    SchoolPolicyPassage.search_vector.bool_op("@@")(terms),
-                )
-                .order_by(
-                    func.ts_rank(SchoolPolicyPassage.search_vector, terms).desc(),
-                    SchoolPolicyPassage.id,
-                )
-                .limit(3)
-            )
-        ).all()
+        rows = await policy_matches(self.session, self.organization_id, words)
         result = {
             "status": "ok",
             "items": [

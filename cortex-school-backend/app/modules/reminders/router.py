@@ -4,14 +4,13 @@ from fastapi import Body, Depends, File, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai.pdf import MAX_UPLOAD_BYTES, OCRUnavailable, PDFImportError
 from core.auth import Permission, get_current_user, require_permission
 from core.db import db_session
 from core.router import APIRouter
 from modules.reminders.policy import add_policy, delete_policy, list_policies, policy_passages
 from modules.reminders.policy_pdf import (
-    MAX_POLICY_PDF_BYTES,
     PDF_DOWNLOAD_RESPONSES,
-    PolicyPDFError,
     pdf_policy_passages,
     pdf_policy_title,
     policy_pdf_download,
@@ -61,12 +60,14 @@ async def upload_school_policy_pdf(
     organization_id: str = Depends(school_id),
     session: AsyncSession = Depends(db_session),
 ):
-    data = await file.read(MAX_POLICY_PDF_BYTES + 1)
-    if len(data) > MAX_POLICY_PDF_BYTES:
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Choose a PDF of 10 MB or less.")
     try:
         passages = await run_in_threadpool(pdf_policy_passages, data)
-    except PolicyPDFError as exc:
+    except OCRUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except PDFImportError as exc:
         raise HTTPException(422, str(exc)) from exc
     return await add_policy(session, organization_id, pdf_policy_title(file.filename), passages, pdf=data)
 

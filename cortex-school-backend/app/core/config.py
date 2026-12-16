@@ -9,6 +9,7 @@ from .configs.llm import LLMConfig
 
 
 class Settings(ModelConfig):
+    EMBEDDING_MIN_SIMILARITY: float = Field(default=0.75, ge=0, le=1)
     PROJECT_NAME: str = "my-service"
     ENVIRONMENT: str = "development"
     ADMIN_SESSION_SECRET: str = ""

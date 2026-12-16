@@ -54,7 +54,7 @@ services:
       - api
 
   db:
-    image: postgres:16.8
+    image: pgvector/pgvector:pg16
     restart: always
     environment:
       POSTGRES_DB: ${POSTGRES_DB}

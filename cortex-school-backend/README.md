@@ -17,6 +17,84 @@ docker exec -it api make apply-migrations   # first time only
 Protected `/api` routes validate AuthKit access tokens against the WorkOS
 application configured in `app/core/auth.py`.
 
+## PDF ingestion and semantic search
+
+School policies, school library books and classroom materials use PostgreSQL
+full-text search and pgvector. Chat and reminders share the school policy
+search. The tutor restricts retrieval to the selected book and page range.
+Page-only requests preserve reading order.
+
+### Activation
+
+1. Use a PostgreSQL server with pgvector installed. Both Compose configurations
+   use `pgvector/pgvector:pg16`. Back up an existing database before changing
+   images and keep its PostgreSQL major version. On Railway, check the actual
+   database service with the query below. An empty result means the server
+   needs a pgvector-capable installation before deploying this migration.
+2. Reuse `OPENROUTER_API_KEY` in the backend environment (locally in `docker/.env`)
+   and on any process that imports or indexes documents. Keep it out of the
+   frontend. Rebuild the API and frontend. For an existing local installation
+   using `docker/docker-compose.local.yml`, run the commands below from the
+   backend directory. The local configuration reuses the external data volume.
+3. For Railway, run `python -m alembic upgrade head` from the new backend image
+   before serving traffic. The migration creates the extension and adds nullable
+   columns. If the migration role cannot create extensions, have the database
+   administrator run `CREATE EXTENSION IF NOT EXISTS vector` in that database.
+4. Backfill each school's existing passages from the backend working directory.
+   Replace `org_example` with its WorkOS organization ID. This also retries
+   batches missed during provider outages. It preserves citations and skips
+   existing embeddings. Older scans with missing text require re-extraction
+   from the source PDF. Backfill only processes passages already in the database.
+
+```sql
+SELECT name, default_version, installed_version
+FROM pg_available_extensions WHERE name = 'vector';
+```
+
+```bash
+docker compose -f docker/docker-compose.local.yml up -d db redis
+docker compose -f docker/docker-compose.local.yml build
+docker compose -f docker/docker-compose.local.yml run --rm api python -m alembic upgrade head
+docker compose -f docker/docker-compose.local.yml up -d
+docker compose -f docker/docker-compose.local.yml exec api python -m scripts.backfill_embeddings --organization org_example
+```
+
+For a school-wide textbook, run the following from `app/` with the backend
+environment configured. Add `--ocr-dir ./reviewed` to use reviewed UTF-8
+files such as `042.txt` instead of automatic extraction.
+
+```bash
+python -m modules.tutor.import_book --organization org_example --title "Maths" --pdf maths.pdf
+python -m scripts.backfill_embeddings --organization org_example
+```
+
+### Mistral via OpenRouter
+
+The backend extracts native PDF text locally. It sends suspected scans (image
+or form content and fewer than 40 text characters) to the OpenRouter
+[file parser](https://openrouter.ai/docs/guides/overview/multimodal/pdfs)
+with the `mistral-ocr` engine. Each page is a separate numbered PDF so file
+annotations map to the original page even if returned out of order.
+OpenRouter forwards the parsed content to a chat model as part of this API.
+`OPENROUTER_OCR_MODEL` defaults to `mistralai/mistral-small-2603` independently
+of the main chat model. Only text from file annotations is indexed. Missing
+annotations or a failed request stop the import. Without a key, upload a text
+version of an image-only document.
+
+Document excerpts, including pasted policies, and search terms or tutor topics
+are sent through OpenRouter to [Mistral Embed](https://openrouter.ai/mistralai/mistral-embed-2312)
+using `mistralai/mistral-embed-2312`. No separate Mistral key is needed.
+OCR, chat and embedding requests consume OpenRouter credits.
+Verify that the school permits this processing
+before enabling it. The backend stores 1,024-dimensional vectors and combines
+exact cosine similarity with keyword ranking. `EMBEDDING_MIN_SIMILARITY` defaults
+to 0.75 and can be tuned with representative school queries. Keyword search
+remains available without the key, for unindexed rows and during embedding outages.
+
+If OpenRouter returns HTTP 401, check the key in the [OpenRouter dashboard](https://openrouter.ai/settings/keys).
+After changing the secret, recreate the API container or redeploy the affected
+service. Run the backfill again for documents imported during the outage.
+
 ## Platform maintenance access
 
 Set `WORKOS_OPERATOR_USER_IDS` to a JSON array of WorkOS user IDs for staff authorized to maintain data across schools, and `ADMIN_SESSION_SECRET` to a randomly generated secret of at least 32 characters. On Railway, configure these on the backend service; locally, use `docker/.env`.

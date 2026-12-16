@@ -418,7 +418,7 @@ export function Operation({
                   />
                   <small>
                     {policyPdf
-                      ? t("Choose a PDF with selectable text, up to 10 MB and 100 pages.")
+                      ? t("Choose a PDF up to 10 MB and 100 pages. Scans require Mistral OCR.")
                       : "Columns: email, first_name, last_name, role_slug. Roles: school_admin, teacher, guardian. Save as UTF-8 CSV."}
                   </small>
                 </label>

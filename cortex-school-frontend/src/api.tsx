@@ -61,7 +61,7 @@ export function makeApi(
     async function send(accessToken: string) {
       const isAiRequest = e.module === "ai";
       const signal = AbortSignal.timeout(
-        e.timeoutMs ?? (isAiRequest ? 65000 : 30000),
+        e.timeoutMs ?? (e.id === "upload_school_policy_pdf" ? 185000 : isAiRequest ? 65000 : 30000),
       );
       try {
         return await fetch(

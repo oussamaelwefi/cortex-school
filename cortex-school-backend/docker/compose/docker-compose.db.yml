@@ -1,7 +1,7 @@
 services:
   db:
     hostname: db
-    image: postgres:16.8
+    image: pgvector/pgvector:pg16
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]

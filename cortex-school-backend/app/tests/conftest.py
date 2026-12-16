@@ -1,5 +1,6 @@
 import os
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
@@ -9,7 +10,14 @@ os.environ.setdefault("POSTGRES_HOST", "localhost")
 os.environ.setdefault("POSTGRES_PORT", "5432")
 os.environ.setdefault("POSTGRES_DB", "postgres")
 
+from core.config import settings
 from core.db import SCHEMA_NAME, SessionLocal
+
+
+@pytest.fixture(autouse=True)
+def disable_openrouter_in_offline_tests(request, monkeypatch):
+    if request.path.name != "live_providers.py":
+        monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "")
 
 
 @pytest_asyncio.fixture

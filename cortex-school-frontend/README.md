@@ -156,7 +156,7 @@ while retaining the API’s Monday=0 through Sunday=6 values. **View AI settings
 fetches and displays feature status and default language immediately, including
 when opened through a workflow dialog; it does not require a second Run action.
 
-Administrators can upload a PDF from **School settings → School policies**. Choose a PDF with selectable text, up to 10 MB and 100 pages. The policy library uses the filename as its title and indexes extracted text with page references. Use **Paste text** to add policy text directly.
+Administrators can upload a PDF from **School settings → School policies**. Choose a PDF up to 10 MB and 100 pages. Scans require Mistral OCR. The policy library uses the filename as its title and indexes extracted text with page references. Use **Paste text** to add policy text directly.
 
 Guardians can read their school’s uploaded PDFs online from **School policies** in the family workspace and from policy sources in reminders. **View document** opens an authenticated preview inside the page; opening a new tab or saving a copy is optional. Re-upload an older PDF with the same filename to make its original available. When its extracted passages match, the app reuses the indexed policy and its existing citations.
 
@@ -165,7 +165,7 @@ Administrators can preview, download, or delete policies in **School settings �
 ## Classroom study materials
 
 Teachers can open **My classrooms → Study materials** in a current class. Add a
-lesson title and subject, choose a PDF with selectable text, then use **Index and
+lesson title and subject, choose a text or scanned PDF (scans require Mistral OCR), then use **Index and
 publish**. The PDF can be shared with other current classes in the same upload.
 Choose an unlocked PDF up to 10 MB and 100 pages. An optional grade level guides
 the tutor’s explanations and exercises.

@@ -9,10 +9,11 @@ from fastapi import HTTPException
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from openai import APIError, BadRequestError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai.llm import LLMNotConfiguredError, get_chat_model
+from ai.retrieval import rank_passages
 from modules.ai.services import RateLimitExceededError, RateLimitUnavailableError, _consume_rate_limit
 from modules.tutor.models import TutorBook, TutorClassPassage, TutorPassage
 from modules.tutor.schemas import (
@@ -87,9 +88,7 @@ async def find_book_sources(
         if token not in STOP_WORDS
     ))[:12]
     if words:
-        query = func.websearch_to_tsquery("simple", " OR ".join(f'"{word}"' for word in words))
-        statement = statement.where(passage.search_vector.bool_op("@@")(query))
-        statement = statement.order_by(func.ts_rank(passage.search_vector, query).desc())
+        statement = await rank_passages(statement, passage, words, request.topic)
     elif request.start_page is None:
         return []
 

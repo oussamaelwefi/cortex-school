@@ -9,7 +9,7 @@ const materialsPath = "/teacher/classrooms/{classroom_id}/study-materials/";
 const listMaterials = findEndpoint("GET", materialsPath);
 const publishMaterial = {
   ...findEndpoint("POST", materialsPath),
-  timeoutMs: 60000,
+  timeoutMs: 185000,
 };
 const unpublishMaterial = findEndpoint(
   "DELETE",
@@ -170,7 +170,7 @@ export function TeacherStudyMaterials({
               />
               <small>
                 {t(
-                  "Choose a PDF with selectable text, up to 10 MB and 100 pages.",
+                  "Choose a PDF up to 10 MB and 100 pages. Scans require Mistral OCR.",
                 )}
               </small>
             </label>

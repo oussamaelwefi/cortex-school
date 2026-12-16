@@ -6,12 +6,13 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai.pdf import MAX_UPLOAD_BYTES
 from core.auth import get_current_user
 from core.db import db_session
 from core.router import APIRouter
 from modules.student_registration.services import require_active_guardian
 from modules.tutor.class_materials import (
-    MAX_CLASS_PDF_BYTES, child_classroom, get_child_material, guardian_tutor_children,
+    child_classroom, get_child_material, guardian_tutor_children,
     list_class_materials, publish_class_material, require_current_teacher_classes, unpublish_class_material,
 )
 from modules.tutor.models import TutorBook, TutorClassBook, TutorClassMaterial, TutorClassPassage
@@ -144,7 +145,7 @@ async def publish_teacher_study_material(
         settings = PublishTutorMaterialRequest.model_validate_json(metadata)
     except ValidationError as exc:
         raise HTTPException(422, "Enter a lesson title, a subject, and a valid grade level if provided.") from exc
-    pdf = await file.read(MAX_CLASS_PDF_BYTES + 1)
+    pdf = await file.read(MAX_UPLOAD_BYTES + 1)
     return await publish_class_material(session, current_user, classroom_id, pdf, settings)
 
 

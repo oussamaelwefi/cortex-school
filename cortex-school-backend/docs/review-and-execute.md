@@ -2,7 +2,7 @@
 
 The administrator opens an overdue notice from **Needs Review** and chooses **Use standard reminder** for an editable template. **Draft from school policy** starts a LangGraph workflow. The Policy Research Agent searches school policy passages and selects verified citations. The Reminder Draft Agent receives those passages and writes an editable message. Both options show the draft and recipient list before approval. Approval records the message and queues delivery. The worker rechecks acknowledgements and creates notifications for the guardians who are still eligible.
 
-This version sends one in-app reminder per guardian per notice. PostgreSQL full-text search ranks passages within the authenticated school. The drafting agent can cite only the passages selected by the research agent. The saved proposal and both AI runs share a workflow ID. Platform operators can use it in **SQLAdmin → AI Activity** to follow the handoff. A draft and its approval are stored separately from each recipient's delivery outcome.
+This version sends one in-app reminder per guardian per notice. PostgreSQL ranks passages within the authenticated school using full-text search and, when enabled, cosine similarity with Mistral embeddings stored in pgvector. The drafting agent can cite only the passages selected by the research agent. The saved proposal and both AI runs share a workflow ID. Platform operators can use it in **SQLAdmin → AI Activity** to follow the handoff. A draft and its approval are stored separately from each recipient's delivery outcome.
 
 ## Component diagram
 

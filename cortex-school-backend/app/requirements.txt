@@ -4,6 +4,8 @@ orjson==3.11.5
 alembic[tz]==1.15.1
 alembic-postgresql-enum==1.7.0
 psycopg==3.2.5
+pgvector==0.4.2
+httpx==0.28.1
 SQLAlchemy==2.0.38
 sqladmin[full]==0.21.0
 itsdangerous==2.2.0
