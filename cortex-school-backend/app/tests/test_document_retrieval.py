@@ -1,5 +1,6 @@
 import base64
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,10 +18,14 @@ from modules.tutor.class_materials import extract_class_pdf, publish_class_mater
 from modules.tutor.import_book import store_book
 from modules.tutor.models import TutorClassBook, TutorClassPassage
 from modules.tutor.schemas import PublishTutorMaterialRequest, StudyRequest, TutorBookResponse
-from modules.tutor.services import find_book_sources, find_sources
+from modules.tutor.services import build_activity, find_book_sources, find_sources
 from scripts.backfill_embeddings import backfill
 from test_class_tutor_materials import lesson_pdf
 from test_needs_review import seed_classroom
+
+
+# Printable glyphs extracted from a legacy Arabic font on an otherwise text-only page.
+BROKEN_FONT_TEXT = "»LƒZGó«ÑdG »æWƒdG õcôª∏d áXƒØﬁ ¥ƒ≤◊G ™«ªL c"
 
 
 def parsed_response(url, files):
@@ -83,9 +88,10 @@ def test_graph_preserves_short_text_and_ignores_blank_pages(monkeypatch):
     with pytest.raises(PDFImportError, match="no readable text"):
         extract_pdf(lesson_pdf(False))
     assert text_quality("الرياضيات\u200f ٢ × ٣ = ٦\nÉcole") == 1
+    assert text_quality("Géométrie : côté × côté, 45°, a≤b, πr², √x, 5 €") == 1
 
 
-@pytest.mark.parametrize("corrupt", ["\ufffd" * 60, "(cid:125)" * 10, "\ue022" * 50])
+@pytest.mark.parametrize("corrupt", ["\ufffd" * 60, "(cid:125)" * 10, "\ue022" * 50, BROKEN_FONT_TEXT])
 def test_graph_uses_ocr_for_broken_text_even_without_images(monkeypatch, corrupt):
     monkeypatch.setattr(PageObject, "extract_text", lambda page: corrupt)
     with pytest.raises(OCRUnavailable, match="requires Mistral"):
@@ -245,6 +251,41 @@ async def test_semantic_tutor_respects_page_range(db_session, mistral):
         _, sources = await find_sources(db_session, "tutor", book, request)
         assert [source.page for source in sources] == expected
     assert len(mistral) == 3
+
+
+@pytest.mark.asyncio
+async def test_republish_repairs_unreadable_class_index_in_place(db_session, monkeypatch):
+    seed = await seed_classroom(db_session, organization_id="school")
+    await db_session.commit()
+
+    async def access(*args):
+        return "user_teacher", "school"
+
+    monkeypatch.setattr("modules.tutor.class_materials.require_current_teacher_classes", access)
+    pdf = lesson_pdf()
+    args = (db_session, {}, seed.classroom.id, pdf, PublishTutorMaterialRequest(title="Math", subject="Math"))
+    original = await publish_class_material(*args)
+    async with db_session.begin():
+        passage = (await db_session.scalars(select(TutorClassPassage))).one()
+        passage.excerpt = BROKEN_FONT_TEXT
+        book = TutorBookResponse(id=passage.book_id, title="Math", page_count=1, indexed_page_count=1)
+
+    request = StudyRequest(action="summary", start_page=1)
+    async with db_session.begin():
+        sources = await find_book_sources(db_session, book, request, TutorClassPassage)
+    with pytest.raises(HTTPException, match="reimport"):
+        await build_activity("school", "guardian", "Math", request, sources, class_material=True)
+
+    monkeypatch.setattr(PageObject, "extract_text", lambda page: BROKEN_FONT_TEXT)
+    with pytest.raises(HTTPException) as failure:
+        await publish_class_material(*args)
+    assert failure.value.status_code == 503
+    monkeypatch.setattr(settings.llm, "OPENROUTER_API_KEY", "example")
+    monkeypatch.setattr("ai.pdf.read_scans", lambda reader, numbers: {1: "الأعداد العشرية"})
+    monkeypatch.setattr("modules.tutor.class_materials.embed_passages", AsyncMock())
+    assert await publish_class_material(*args) == original
+    refreshed = await find_book_sources(db_session, book, request, TutorClassPassage)
+    assert [source.excerpt for source in refreshed] == ["الأعداد العشرية"]
 
 
 @pytest.mark.asyncio

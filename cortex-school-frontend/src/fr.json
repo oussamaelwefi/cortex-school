@@ -1513,6 +1513,7 @@
   "Choose a PDF of 10 MB or less.": "Choisissez un PDF de 10 Mo maximum.",
   "Choose an unlocked PDF.": "Choisissez un PDF non protégé.",
   "This PDF has no readable text.": "Ce PDF ne contient aucun texte lisible.",
+  "The extracted text is unreadable. Ask the school to reimport this PDF.": "Le texte extrait est illisible. Demandez à l’établissement d’importer à nouveau ce PDF.",
   "Scanned PDF support requires Mistral OCR. Contact your administrator.": "La lecture des PDF scannés nécessite Mistral OCR. Contactez votre administrateur.",
   "Scanned pages could not be read by Mistral OCR. Please try again later.": "Mistral OCR n’a pas pu lire les pages scannées. Réessayez plus tard.",
   "The scanned pages are too large. Split the PDF into smaller files.": "Les pages scannées sont trop volumineuses. Divisez le PDF en plusieurs fichiers.",

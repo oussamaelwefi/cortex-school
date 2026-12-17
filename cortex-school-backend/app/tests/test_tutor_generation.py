@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage
 from openai import AuthenticationError, BadRequestError
 
 from modules.tutor import services
-from modules.tutor.schemas import QuestionDraft, QuestionsDraft, StudyRequest, TutorSource
+from modules.tutor.schemas import LessonDraft, LessonSectionDraft, QuestionDraft, QuestionsDraft, StudyRequest, TutorSource
 
 
 def quiz_draft(source_key=1):
@@ -38,6 +38,46 @@ async def generate(monkeypatch, model):
     monkeypatch.setattr(services, "get_chat_model", lambda: model)
     source = TutorSource(id=uuid.uuid4(), page=4, excerpt="الجمع والطرح في مجموعة الأعداد العشرية")
     return await services.draft_activity(StudyRequest(action="quiz", start_page=4), "الرياضيات", [source])
+
+
+def summary(text):
+    return LessonDraft(
+        title=text, takeaway=text,
+        sections=[LessonSectionDraft(heading=text, body=text, calculation="10 − 3 = 7", source_keys=[1])],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,expected,answer", [
+    (None, "Arabic", "الجمع والطرح في مجموعة الأعداد العشرية"),
+    ("fr", "French", "Addition et soustraction des nombres décimaux"),
+    ("en", "English", "Adding and subtracting decimals"),
+])
+async def test_class_summary_retries_wrong_script_and_honors_language(monkeypatch, language, expected, answer):
+    model = Model(draft=summary("Основные понятия"), fallback=summary(answer).model_dump_json())
+    monkeypatch.setattr(services, "get_chat_model", lambda: model)
+    source = TutorSource(id=uuid.uuid4(), page=5, excerpt="أحدد النتيجة الصحيحة. 100,5 − 8,96")
+    result = await services.draft_activity(
+        StudyRequest(action="summary", start_page=5, language=language), "Math", [source], class_material=True,
+    )
+    assert result.lesson.title == answer
+    assert result.source_ids == [source.id]
+    for call in (model.chain.ainvoke, model.ainvoke):
+        assert f"Respond in {expected}" in call.call_args.args[0][0].content
+
+
+@pytest.mark.asyncio
+async def test_wrong_script_on_both_attempts_never_displays_summary(monkeypatch):
+    wrong = summary("Основные понятия")
+    model = Model(draft=wrong, fallback=wrong.model_dump_json())
+    monkeypatch.setattr(services, "get_chat_model", lambda: model)
+    monkeypatch.setattr(services, "_consume_rate_limit", AsyncMock())
+    source = TutorSource(id=uuid.uuid4(), page=5, excerpt="أحدد النتيجة الصحيحة")
+    result = await services.build_activity(
+        "school", "guardian", "Math", StudyRequest(action="summary", start_page=5), [source], class_material=True,
+    )
+    assert result.status == "generation_unavailable"
+    assert result.lesson is None and result.sources == [source]
 
 
 @pytest.mark.asyncio

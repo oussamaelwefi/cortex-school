@@ -164,16 +164,29 @@ class PDFState(TypedDict):
 
 
 def text_quality(text: str) -> float:
-    """Share of usable glyphs, independent of the language and alphabet."""
+    """Estimate usable text, including printable but misencoded font runs."""
     # Treat each unresolved font reference as one missing glyph.
     text = re.sub(r"\(cid:\d+\)", "\ufffd", text, flags=re.IGNORECASE)
-    total = bad = 0
-    for char in text:
-        if char.isspace() or unicodedata.category(char) == "Cf":
+    total = bad = accented = attached = 0
+    symbols = set()
+    for index, char in enumerate(text):
+        category = unicodedata.category(char)
+        if char.isspace() or category == "Cf":
             continue
         total += 1
-        if char == "\ufffd" or unicodedata.category(char) in {"Cc", "Cn", "Co", "Cs"}:
+        if char == "\ufffd" or category in {"Cc", "Cn", "Co", "Cs"}:
             bad += 1
+        elif "À" <= char <= "ÿ" and char.isalpha():
+            accented += 1
+        elif not char.isascii() and char not in "×÷−" and category.startswith("S") and (
+            (index > 0 and text[index - 1].isalpha()) or (index + 1 < len(text) and text[index + 1].isalpha())
+        ):
+            attached += 1
+            symbols.add(char)
+    # Legacy Arabic fonts (e.g. AXt) can map letters to printable Latin
+    # characters interspersed with symbols. Accents or math alone are normal.
+    if len(symbols) >= 3 and accented >= total * 0.10 and attached >= total * 0.04:
+        return 0.0
     return (total - bad) / total if total else 0.0
 
 

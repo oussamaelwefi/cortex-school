@@ -4,6 +4,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections import Counter
 
 from fastapi import HTTPException
 from langchain_core.exceptions import OutputParserException
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai.llm import LLMNotConfiguredError, get_chat_model
+from ai.pdf import MIN_TEXT_QUALITY, text_quality
 from ai.retrieval import rank_passages
 from modules.ai.services import RateLimitExceededError, RateLimitUnavailableError, _consume_rate_limit
 from modules.tutor.models import TutorBook, TutorClassPassage, TutorPassage
@@ -148,6 +150,18 @@ among these types of parallelograms it describes a non-square rhombus. Do not ge
 particular clue to all rhombi or identify a numbered diagram whose labels were not extracted."""
 
 
+def _dominant_script(text: str) -> str | None:
+    """Identify a clear majority of letters, ignoring numbers and operators."""
+    counts = Counter(
+        unicodedata.name(char, "").partition(" ")[0]
+        for char in text if char.isalpha()
+    )
+    for script in ("ARABIC", "LATIN", "CYRILLIC"):
+        if counts[script] > counts.total() / 2:
+            return script
+    return None
+
+
 async def draft_activity(
     request: StudyRequest, title: str, sources: list[TutorSource], *,
     class_material: bool = False, grade_level: int | None = None,
@@ -165,15 +179,21 @@ async def draft_activity(
     text_activity = request.action in {"explain", "summary"}
     schema = LessonDraft if text_activity else QuestionsDraft
     instructions = INSTRUCTIONS[request.action]
-    geometry_text = normalize_book_search(" ".join([request.topic, *(source.excerpt for source in sources)]))
+    material = " ".join(source.excerpt for source in sources)
+    geometry_text = normalize_book_search(f"{request.topic} {material}")
     if re.search(r"متوازي(?:ات)?\s+الاضلاع|\bparallelograms?\b", geometry_text):
         instructions += PARALLELOGRAM_CHECKS
     level = "Match the level of the supplied lesson." if class_material else "The student is in sixth grade."
     if grade_level is not None:
         level = f"Use examples and language appropriate for Grade {grade_level}."
-    language = "Respond in the language of the material." if class_material else "Respond in clear Arabic unless the guardian requests another language."
-    if request.language:
-        language = f"Respond in {LANGUAGES[request.language]}."
+    script = _dominant_script(material)
+    target = request.language
+    if not target and (not class_material or script == "ARABIC"):
+        target = "ar"
+    language = "Respond in the language of the material."
+    if target:
+        language = f"Respond in {LANGUAGES[target]}. Use it for all headings and explanations."
+        script = "ARABIC" if target == "ar" else "LATIN"
     system_prompt = f"You are a study tutor helping a school student. {level} {language}\n{PROMPT}\n{instructions}"
     messages = [
         SystemMessage(content=system_prompt),
@@ -183,7 +203,7 @@ async def draft_activity(
         try:
             chain = model.with_structured_output(schema, method="function_calling")
             draft = await chain.ainvoke(messages)
-            return _activity_from_draft(request, draft, sources)
+            return _activity_from_draft(request, draft, sources, script)
         except (BadRequestError, OutputParserException, ValueError) as exc:
             # Some providers reject tool calling or return unusable tool arguments.
             # Retry once as plain JSON within the same overall request deadline.
@@ -199,11 +219,12 @@ async def draft_activity(
         if not isinstance(content, str):
             raise ValueError("Invalid study response content")
         content = re.sub(r"^```(?:json)?\s*\n?(.*?)\n?```$", r"\1", content.strip(), flags=re.DOTALL)
-        return _activity_from_draft(request, schema.model_validate_json(content), sources)
+        return _activity_from_draft(request, schema.model_validate_json(content), sources, script)
 
 
 def _activity_from_draft(
     request: StudyRequest, draft: LessonDraft | QuestionsDraft | None, sources: list[TutorSource],
+    expected_script: str | None,
 ) -> StudyResponse:
     sources_by_key = {key: source for key, source in enumerate(sources, 1)}
 
@@ -250,6 +271,10 @@ def _activity_from_draft(
     else:
         raise ValueError("Incomplete study activity")
 
+    prose = f"{lesson.title} {text}" if lesson else " ".join(f"{q.prompt} {q.explanation}" for q in questions)
+    if expected_script and _dominant_script(prose) != expected_script:
+        raise ValueError("Unexpected writing system in study response")
+
     used = set(source_ids)
     for item in questions:
         used.update(item.source_ids)
@@ -274,6 +299,8 @@ async def build_activity(
 ) -> StudyResponse:
     if not sources:
         return StudyResponse(action=request.action, status="no_sources")
+    if any(text_quality(source.excerpt) < MIN_TEXT_QUALITY for source in sources):
+        raise HTTPException(422, "The extracted text is unreadable. Ask the school to reimport this PDF.")
     if request.action == "search":
         return StudyResponse(action=request.action, status="ready", sources=sources)
 

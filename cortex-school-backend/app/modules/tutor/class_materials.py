@@ -2,12 +2,12 @@ import hashlib
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from ai.pdf import MAX_UPLOAD_BYTES, OCRUnavailable, PDFImportError, extract_pdf, page_chunks
+from ai.pdf import MAX_UPLOAD_BYTES, MIN_TEXT_QUALITY, OCRUnavailable, PDFImportError, extract_pdf, page_chunks, text_quality
 from ai.retrieval import embed_passages
 from modules.attendance.services import current_school_date
 from modules.classrooms.services import _get_teacher_classroom_access
@@ -81,7 +81,16 @@ async def publish_class_material(
             TutorClassBook.organization_id == organization_id, TutorClassBook.sha256 == digest,
         )
         book_id = await session.scalar(existing_book)
-    if book_id is None:
+        # A previous import may have accepted a broken font mapping. Preserve
+        # the book and its classroom links when the teacher uploads it again.
+        repair = False
+        if book_id is not None:
+            excerpts = await session.scalars(
+                select(TutorClassPassage.excerpt).where(TutorClassPassage.book_id == book_id)
+            )
+            repair = any(text_quality(text) < MIN_TEXT_QUALITY for text in excerpts)
+    records = []
+    if book_id is None or repair:
         total, chunks = await run_in_threadpool(extract_class_pdf, pdf)
         records = [
             TutorClassPassage(page=page, position=index, excerpt=excerpt, search_text=normalize_book_search(excerpt))
@@ -92,7 +101,12 @@ async def publish_class_material(
     async with session.begin():
         # Recheck assignments after external processing, without holding a DB connection during OCR.
         teacher_id, organization_id = await require_current_teacher_classes(session, current_user, classroom_ids)
-        if book_id is None:
+        if repair:
+            await session.execute(
+                update(TutorClassBook).where(TutorClassBook.id == book_id).values(indexed_page_count=len(chunks))
+            )
+            await session.execute(delete(TutorClassPassage).where(TutorClassPassage.book_id == book_id))
+        elif book_id is None:
             book_id = await session.scalar(
                 insert(TutorClassBook).values(
                     organization_id=organization_id, sha256=digest, pdf=pdf,
@@ -101,10 +115,10 @@ async def publish_class_material(
             )
             if book_id is None:
                 book_id = (await session.execute(existing_book)).scalar_one()
-            else:
-                for record in records:
-                    record.book_id = book_id
-                session.add_all(records)
+                records = []
+        for record in records:
+            record.book_id = book_id
+        session.add_all(records)
         await session.execute(insert(TutorClassMaterial).values([
             {"classroom_id": target, "book_id": book_id, "title": metadata.title, "subject": metadata.subject,
              "grade_level": metadata.grade_level, "published_by": teacher_id}

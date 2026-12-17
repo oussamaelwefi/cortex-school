@@ -81,7 +81,9 @@ tracing disabled. The routing decision uses local signals and makes no LLM call.
    has a PDF image or form operator and fewer than 40 text characters.
    The latter catches scans with a selectable heading. The quality heuristic
    counts replacement characters, unresolved font references, private-use
-   and invalid characters. It cannot detect every kind of garbled text.
+   and invalid characters. It also flags a dense mix of accented Latin letters
+   and symbols attached to words, a symptom of broken legacy Arabic font
+   mappings. It cannot detect every kind of garbled text.
 3. The native branch keeps the extracted text. The OCR branch submits up to
    eight pages per request. If OCR is unavailable and a page has no usable
    native text, the import fails. The graph checks OCR quality, merges the
@@ -89,6 +91,11 @@ tracing disabled. The routing decision uses local signals and makes no LLM call.
 
 The existing upload limits of 100 pages and 10 MB still apply. The library
 CLI accepts up to 400 pages and 30 MB. Supplying `--ocr-dir` bypasses the graph.
+
+For previously imported textbooks with unreadable excerpts, upload the same
+class PDF again or rerun the library import command. The class upload rebuilds
+a damaged index in place for all classes sharing that book in the school.
+Existing class links are preserved, and readable indexes are reused.
 
 To check PDF routing without spending OpenRouter credits, run
 `python -m pytest -q tests/test_document_retrieval.py -k graph` from `app/`.
