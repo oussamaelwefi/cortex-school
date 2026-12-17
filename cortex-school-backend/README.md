@@ -92,9 +92,11 @@ tracing disabled. The routing decision uses local signals and makes no LLM call.
 The existing upload limits of 100 pages and 10 MB still apply. The library
 CLI accepts up to 400 pages and 30 MB. Supplying `--ocr-dir` bypasses the graph.
 
-For previously imported textbooks with unreadable excerpts, upload the same
-class PDF again or rerun the library import command. The class upload rebuilds
-a damaged index in place for all classes sharing that book in the school.
+When a study request encounters unreadable excerpts from a previous import,
+the tutor reprocesses up to six affected pages from the stored PDF. It saves
+readable replacements and reruns the original search. Recovery uses the tutor
+rate limit and may invoke OCR and embeddings. To rebuild the entire damaged
+index, upload the same class PDF again or rerun the library import command.
 Existing class links are preserved, and readable indexes are reused.
 
 To check PDF routing without spending OpenRouter credits, run

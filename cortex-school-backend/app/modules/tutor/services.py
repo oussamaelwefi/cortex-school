@@ -10,14 +10,15 @@ from fastapi import HTTPException
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from openai import APIError, BadRequestError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from ai.llm import LLMNotConfiguredError, get_chat_model
-from ai.pdf import MIN_TEXT_QUALITY, text_quality
-from ai.retrieval import rank_passages
+from ai.pdf import MIN_TEXT_QUALITY, OCRUnavailable, PDFImportError, extract_pdf, page_chunks, text_quality
+from ai.retrieval import embed, rank_passages
 from modules.ai.services import RateLimitExceededError, RateLimitUnavailableError, _consume_rate_limit
-from modules.tutor.models import TutorBook, TutorClassPassage, TutorPassage
+from modules.tutor.models import TutorBook, TutorClassBook, TutorClassPassage, TutorPassage
 from modules.tutor.schemas import (
     LessonDraft, LessonSection, QuestionsDraft, StudyLesson, StudyQuestion, StudyRequest, StudyResponse,
     TutorBookResponse, TutorSource,
@@ -290,26 +291,95 @@ async def generate_study(
 ) -> StudyResponse:
     async with session.begin():
         book, sources = await find_sources(session, organization_id, book_id, request)
-    return await build_activity(organization_id, guardian_id, book.title, request, sources)
+    return await build_activity(session, organization_id, guardian_id, book, request, sources)
+
+
+async def _repair_pages(
+    session: AsyncSession, organization_id: str, book: TutorBookResponse, request: StudyRequest,
+    damaged: list[TutorSource], *, class_material: bool,
+) -> list[TutorSource]:
+    """Repair only the damaged pages of the already authorized book."""
+    model = TutorClassBook if class_material else TutorBook
+    passage = TutorClassPassage if class_material else TutorPassage
+    scope = (model.id == book.id, model.organization_id == organization_id)
+    async with session.begin():
+        pdf = await session.scalar(select(model.pdf).where(*scope))
+    if pdf is None:
+        raise HTTPException(404, "Study book not found.")
+
+    # Topic searches can span a whole book. Bound recovery to one study range.
+    ranked_pages = list(dict.fromkeys(source.page for source in damaged))
+    numbers = set(ranked_pages[:6])
+    _, pages = await run_in_threadpool(
+        extract_pdf, pdf, max_pages=book.page_count, page_numbers=numbers, max_chars=120_000,
+    )
+    records = []
+    for number, text in pages.items():
+        chunks = page_chunks(text)
+        if not chunks or any(text_quality(chunk) < MIN_TEXT_QUALITY for chunk in chunks):
+            continue
+        for index, chunk in enumerate(chunks):
+            records.append(passage(
+                book_id=book.id, page=number, position=index, excerpt=chunk,
+                search_text=normalize_book_search(chunk),
+            ))
+    if not records:
+        raise PDFImportError("No readable pages recovered.")
+    vectors = await embed([record.excerpt for record in records], timeout=8)
+    for record, vector in zip(records, vectors, strict=True):
+        record.embedding = vector
+
+    # Never hold a DB connection during OCR. A concurrent reimport or repair
+    # changes passage IDs, so only replace pages that still have the old IDs.
+    async with session.begin():
+        if await session.scalar(select(model.id).where(*scope).with_for_update()) is None:
+            raise HTTPException(404, "Study book not found.")
+        pending = set(await session.scalars(select(passage.page).where(
+            passage.book_id == book.id, passage.id.in_([source.id for source in damaged]),
+        )))
+        replace = pending.intersection(record.page for record in records)
+        if replace:
+            await session.execute(delete(passage).where(passage.book_id == book.id, passage.page.in_(replace)))
+            session.add_all(record for record in records if record.page in replace)
+    async with session.begin():
+        return await find_book_sources(session, book, request, passage)
 
 
 async def build_activity(
-    organization_id: str, guardian_id: str, title: str, request: StudyRequest,
+    session: AsyncSession, organization_id: str, guardian_id: str, book: TutorBookResponse, request: StudyRequest,
     sources: list[TutorSource], *, class_material: bool = False, grade_level: int | None = None,
 ) -> StudyResponse:
-    if not sources:
+    candidates = sources
+    if not sources and request.topic and request.start_page:
+        # A damaged page cannot match an Arabic keyword. Inspect only the
+        # requested range and always rerun the original search after repair.
+        async with session.begin():
+            candidates = await find_book_sources(
+                session, book, request.model_copy(update={"topic": ""}),
+                TutorClassPassage if class_material else TutorPassage,
+            )
+    damaged = [source for source in candidates if text_quality(source.excerpt) < MIN_TEXT_QUALITY]
+    if not sources and not damaged:
         return StudyResponse(action=request.action, status="no_sources")
-    if any(text_quality(source.excerpt) < MIN_TEXT_QUALITY for source in sources):
-        raise HTTPException(422, "The extracted text is unreadable. Ask the school to reimport this PDF.")
-    if request.action == "search":
-        return StudyResponse(action=request.action, status="ready", sources=sources)
-
-    fallback = StudyResponse(action=request.action, status="generation_unavailable", sources=sources)
     try:
-        await _consume_rate_limit(organization_id, guardian_id, namespace="guardian-tutor")
-        return await draft_activity(request, title, sources, class_material=class_material, grade_level=grade_level)
+        if damaged or request.action != "search":
+            await _consume_rate_limit(organization_id, guardian_id, namespace="guardian-tutor")
+        if damaged:
+            sources = await _repair_pages(
+                session, organization_id, book, request, damaged, class_material=class_material,
+            )
+            sources = [source for source in sources if text_quality(source.excerpt) >= MIN_TEXT_QUALITY]
+            if not sources:
+                return StudyResponse(action=request.action, status="no_sources")
+        if request.action == "search":
+            return StudyResponse(action=request.action, status="ready", sources=sources)
+        return await draft_activity(request, book.title, sources, class_material=class_material, grade_level=grade_level)
     except RateLimitExceededError as exc:
         raise HTTPException(429, "Study activity limit reached. You can still search the book.") from exc
-    except (RateLimitUnavailableError, LLMNotConfiguredError, APIError, OutputParserException, TimeoutError, ValueError) as exc:
+    except (OCRUnavailable, PDFImportError, RateLimitUnavailableError, LLMNotConfiguredError,
+            APIError, OutputParserException, TimeoutError, ValueError) as exc:
         logger.warning("Tutor %s generation unavailable: %s", request.action, type(exc).__name__)
-        return fallback
+        readable = [source for source in sources if text_quality(source.excerpt) >= MIN_TEXT_QUALITY]
+        if not readable:
+            raise HTTPException(503, "The tutor could not reread these pages. Please try again later.") from exc
+        return StudyResponse(action=request.action, status="generation_unavailable", sources=readable)

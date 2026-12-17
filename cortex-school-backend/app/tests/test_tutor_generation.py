@@ -9,7 +9,9 @@ from langchain_core.messages import AIMessage
 from openai import AuthenticationError, BadRequestError
 
 from modules.tutor import services
-from modules.tutor.schemas import LessonDraft, LessonSectionDraft, QuestionDraft, QuestionsDraft, StudyRequest, TutorSource
+from modules.tutor.schemas import (
+    LessonDraft, LessonSectionDraft, QuestionDraft, QuestionsDraft, StudyRequest, TutorBookResponse, TutorSource,
+)
 
 
 def quiz_draft(source_key=1):
@@ -73,8 +75,9 @@ async def test_wrong_script_on_both_attempts_never_displays_summary(monkeypatch)
     monkeypatch.setattr(services, "get_chat_model", lambda: model)
     monkeypatch.setattr(services, "_consume_rate_limit", AsyncMock())
     source = TutorSource(id=uuid.uuid4(), page=5, excerpt="أحدد النتيجة الصحيحة")
+    book = TutorBookResponse(id=uuid.uuid4(), title="Math", page_count=5, indexed_page_count=5)
     result = await services.build_activity(
-        "school", "guardian", "Math", StudyRequest(action="summary", start_page=5), [source], class_material=True,
+        AsyncMock(), "school", "guardian", book, StudyRequest(action="summary", start_page=5), [source], class_material=True,
     )
     assert result.status == "generation_unavailable"
     assert result.lesson is None and result.sources == [source]

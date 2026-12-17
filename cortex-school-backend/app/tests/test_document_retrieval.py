@@ -18,10 +18,11 @@ from modules.tutor.class_materials import extract_class_pdf, publish_class_mater
 from modules.tutor.import_book import store_book
 from modules.tutor.models import TutorClassBook, TutorClassPassage
 from modules.tutor.schemas import PublishTutorMaterialRequest, StudyRequest, TutorBookResponse
-from modules.tutor.services import build_activity, find_book_sources, find_sources
+from modules.tutor.services import build_activity, find_book_sources, find_sources, generate_study
 from scripts.backfill_embeddings import backfill
 from test_class_tutor_materials import lesson_pdf
 from test_needs_review import seed_classroom
+from test_tutor_generation import Model, summary
 
 
 # Printable glyphs extracted from a legacy Arabic font on an otherwise text-only page.
@@ -273,10 +274,11 @@ async def test_republish_repairs_unreadable_class_index_in_place(db_session, mon
     request = StudyRequest(action="summary", start_page=1)
     async with db_session.begin():
         sources = await find_book_sources(db_session, book, request, TutorClassPassage)
-    with pytest.raises(HTTPException, match="reimport"):
-        await build_activity("school", "guardian", "Math", request, sources, class_material=True)
-
+    monkeypatch.setattr("modules.tutor.services._consume_rate_limit", AsyncMock())
     monkeypatch.setattr(PageObject, "extract_text", lambda page: BROKEN_FONT_TEXT)
+    with pytest.raises(HTTPException, match="reread") as unavailable:
+        await build_activity(db_session, "school", "guardian", book, request, sources, class_material=True)
+    assert unavailable.value.status_code == 503
     with pytest.raises(HTTPException) as failure:
         await publish_class_material(*args)
     assert failure.value.status_code == 503
@@ -286,6 +288,85 @@ async def test_republish_repairs_unreadable_class_index_in_place(db_session, mon
     assert await publish_class_material(*args) == original
     refreshed = await find_book_sources(db_session, book, request, TutorClassPassage)
     assert [source.excerpt for source in refreshed] == ["الأعداد العشرية"]
+
+
+@pytest.mark.asyncio
+async def test_class_summary_repairs_existing_book_without_republishing(db_session, monkeypatch, mistral):
+    seed = await seed_classroom(db_session, organization_id="school")
+    await db_session.commit()
+    access = AsyncMock(return_value=("user_teacher", "school"))
+    monkeypatch.setattr("modules.tutor.class_materials.require_current_teacher_classes", access)
+    await publish_class_material(
+        db_session, {}, seed.classroom.id, lesson_pdf(), PublishTutorMaterialRequest(title="Math", subject="Math"),
+    )
+    async with db_session.begin():
+        passage = (await db_session.scalars(select(TutorClassPassage))).one()
+        passage.excerpt = BROKEN_FONT_TEXT
+        book = TutorBookResponse(id=passage.book_id, title="Math", page_count=1, indexed_page_count=1)
+    request = StudyRequest(action="summary", start_page=1)
+    limit = AsyncMock()
+    monkeypatch.setattr("modules.tutor.services._consume_rate_limit", limit)
+    monkeypatch.setattr(PageObject, "extract_text", lambda page: BROKEN_FONT_TEXT)
+    calls = []
+
+    def recognize(reader, numbers):
+        assert not db_session.in_transaction()
+        calls.append(numbers)
+        return {1: "الجمع والطرح"}
+
+    monkeypatch.setattr("ai.pdf.read_scans", recognize)
+    model = Model(draft=summary("الجمع والطرح"))
+    monkeypatch.setattr("modules.tutor.services.get_chat_model", lambda: model)
+    for _ in range(2):
+        async with db_session.begin():
+            sources = await find_book_sources(db_session, book, request, TutorClassPassage)
+        result = await build_activity(db_session, "school", "guardian", book, request, sources, class_material=True)
+        assert result.status == "ready"
+        assert result.sources[0].excerpt == "الجمع والطرح"
+        assert result.source_ids == [result.sources[0].id]
+    assert calls == [[1]]
+    assert limit.await_count == 2
+    assert mistral[-1] == ["الجمع والطرح"]
+    assert "Respond in Arabic" in model.chain.ainvoke.call_args.args[0][0].content
+
+
+@pytest.mark.asyncio
+async def test_library_repairs_only_damaged_selected_pages(db_session, monkeypatch, mistral):
+    await seed_classroom(db_session, organization_id="school")
+    await db_session.commit()
+    writer = PdfWriter()
+    for _ in range(4):
+        writer.append(PdfReader(BytesIO(lesson_pdf())))
+    pdf = BytesIO()
+    writer.write(pdf)
+    book, _, _ = await store_book(db_session, "school", "Book", pdf.getvalue(), {
+        1: BROKEN_FONT_TEXT, 2: "Readable", 3: BROKEN_FONT_TEXT, 4: BROKEN_FONT_TEXT,
+    })
+    monkeypatch.setattr("modules.tutor.services._consume_rate_limit", AsyncMock())
+    monkeypatch.setattr(PageObject, "extract_text", lambda page: BROKEN_FONT_TEXT)
+    calls = []
+
+    def recognize(reader, numbers):
+        calls.append(numbers)
+        return {n: f"Recovered {n}" for n in numbers}
+
+    monkeypatch.setattr("ai.pdf.read_scans", recognize)
+    request = StudyRequest(action="search", start_page=1, end_page=3)
+    for _ in range(2):
+        result = await generate_study(db_session, "school", "guardian", book, request)
+        assert [s.excerpt for s in result.sources] == ["Recovered 1", "Readable", "Recovered 3"]
+    assert calls == [[1, 3]]
+    assert mistral[-1] == ["Recovered 1", "Recovered 3"]
+
+    # Before repair, the keyword cannot match the damaged fourth page.
+    monkeypatch.setattr("ai.retrieval.embed", AsyncMock(return_value=[None]))
+    query = StudyRequest(action="search", topic="Recovered", start_page=4)
+    result = await generate_study(db_session, "school", "guardian", book, query)
+    assert [source.excerpt for source in result.sources] == ["Recovered 4"]
+    assert calls == [[1, 3], [4]]
+    missing = query.model_copy(update={"topic": "unrelated"})
+    assert (await generate_study(db_session, "school", "guardian", book, missing)).status == "no_sources"
+    assert calls == [[1, 3], [4]]
 
 
 @pytest.mark.asyncio

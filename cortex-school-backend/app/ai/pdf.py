@@ -283,6 +283,7 @@ _pdf_graph = _build_pdf_graph()
 def extract_pdf(
     data: bytes, *, max_pages: int = 100, max_chars: int = 400_000,
     first_page: int = 1, last_page: int | None = None,
+    page_numbers: set[int] | None = None,
 ) -> tuple[int, dict[int, str]]:
     if b"%PDF-" not in data[:1024]:
         raise PDFImportError("Choose a valid PDF file.")
@@ -294,6 +295,8 @@ def extract_pdf(
             if not 0 < total <= max_pages:
                 raise PDFImportError(f"Choose a PDF with {max_pages} pages or fewer.")
             numbers = list(range(first_page, min(last_page or total, total) + 1))
+            if page_numbers is not None:
+                numbers = [number for number in numbers if number in page_numbers]
             # No persistent graph state or tracing of school documents.
             with tracing_context(enabled=False):
                 result = _pdf_graph.invoke({"numbers": numbers}, context=PDFContext(reader, max_chars))

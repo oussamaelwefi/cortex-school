@@ -120,7 +120,7 @@ async def create_guardian_class_study_activity(
         book = TutorBookResponse(**row._mapping)
         sources = await find_book_sources(session, book, payload, TutorClassPassage)
     return await build_activity(
-        current_user["organization_id"], current_user["user_id"], book.title, payload, sources,
+        session, current_user["organization_id"], current_user["user_id"], book, payload, sources,
         class_material=True, grade_level=row.grade_level,
     )
 

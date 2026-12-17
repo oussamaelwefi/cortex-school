@@ -15,12 +15,14 @@ type StudyInput = { action: Action; topic: string; start_page: number | null; en
 
 const booksEndpoint = findEndpoint("GET", "/guardian/tutor/books/");
 const pdfEndpoint = findEndpoint("GET", "/guardian/tutor/books/{book_id}/pdf/");
-const studyEndpoint = { ...findEndpoint("POST", "/guardian/tutor/books/{book_id}/study/"), timeoutMs: 45000 };
+// A first request for older material may also need OCR before generation.
+const studyTimeoutMs = 155000;
+const studyEndpoint = { ...findEndpoint("POST", "/guardian/tutor/books/{book_id}/study/"), timeoutMs: studyTimeoutMs };
 const childrenEndpoint = findEndpoint("GET", "/guardian/tutor/children/");
 const classMaterialsPath = "/guardian/tutor/children/{student_id}/materials/";
 const materialsEndpoint = findEndpoint("GET", classMaterialsPath);
 const materialPdfEndpoint = findEndpoint("GET", `${classMaterialsPath}{material_id}/pdf/`);
-const materialStudyEndpoint = { ...findEndpoint("POST", `${classMaterialsPath}{material_id}/study/`), timeoutMs: 45000 };
+const materialStudyEndpoint = { ...findEndpoint("POST", `${classMaterialsPath}{material_id}/study/`), timeoutMs: studyTimeoutMs };
 const actions = [
   { id: "search", label: "Find passages", icon: Search },
   { id: "explain", label: "Explain from the book", icon: Sparkles },
